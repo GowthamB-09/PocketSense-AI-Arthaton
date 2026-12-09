@@ -17,6 +17,6 @@ export const google = createGoogleGenerativeAI({
   apiKey: geminiApiKey,
 });
 
-// Default to the fast and responsive gemini-2.5-flash or gemini-1.5-flash
-export const geminiModel = google("gemini-1.5-flash");
+// Default to Google's fast tool-calling capable Gemini 2.5 Flash model
+export const geminiModel = google("gemini-2.5-flash");
 

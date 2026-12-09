@@ -3,7 +3,15 @@
 import React, { useEffect, useRef, useState } from "react";
 import { useFinancialMemory } from "@/lib/memory/memoryContext";
 import { Transaction } from "@/types";
-import { formatINR, extractQueryAmount } from "@/lib/utils";
+import { formatINR } from "@/lib/utils";
+import { CoachAnswer } from "@/lib/ai/coachResponses";
+import {
+  GuardedSmartSwapResult,
+  buildGuardedSmartSwap,
+  classifyPayGuardIntent,
+} from "@/lib/ai/payGuardIntent";
+import { AgentToolTraceItem, NumberVerificationResult, PurchaseCheckResult } from "@/lib/ai/payGuardTools";
+import { AgentToolTrace } from "@/components/AgentToolTrace";
 import {
   Zap,
   X,
@@ -31,8 +39,6 @@ import {
   PlaceSwapItem,
   fetchNearbyBudgetPlaces,
   getUserCoordinates,
-  CURATED_BUDGET_RESTAURANTS,
-  buildGoogleMapsUrl,
   FALLBACK_MAPS_NEARBY_URL,
 } from "@/lib/maps/placesService";
 
@@ -41,25 +47,7 @@ interface BeforeIScanModalProps {
   onClose: () => void;
 }
 
-interface SmartSwapData {
-  originalItem: string;
-  originalCost: number;
-  delayDays: number;
-  activeGoalTitle: string;
-  goalDelayText: string;
-  swapTitle: string;
-  swapDescription: string;
-  swapCost: number;
-  savedDifference: number;
-  swapButtonText: string;
-  simplerText?: string;
-  isFoodOrHangout?: boolean;
-  isEntertainment?: boolean;
-  isSneakers?: boolean;
-  primaryPlace?: PlaceSwapItem;
-  runnerUpPlaces?: PlaceSwapItem[];
-  isLivePlaces?: boolean;
-}
+type SmartSwapData = GuardedSmartSwapResult;
 
 export const BeforeIScanModal: React.FC<BeforeIScanModalProps> = ({
   isOpen,
@@ -69,6 +57,10 @@ export const BeforeIScanModal: React.FC<BeforeIScanModalProps> = ({
   const [prompt, setPrompt] = useState("");
   const [isLoading, setIsLoading] = useState(false);
   const [smartSwapResult, setSmartSwapResult] = useState<SmartSwapData | null>(null);
+  const [coachAnswerResult, setCoachAnswerResult] = useState<CoachAnswer | null>(null);
+  const [agentToolCalls, setAgentToolCalls] = useState<AgentToolTraceItem[]>([]);
+  const [agentSource, setAgentSource] = useState<string | null>(null);
+  const [agentVerification, setAgentVerification] = useState<NumberVerificationResult | null>(null);
   const [swapSuccessMessage, setSwapSuccessMessage] = useState<string | null>(null);
   const [showSimplerSwap, setShowSimplerSwap] = useState(false);
   const [showBufferTooltip, setShowBufferTooltip] = useState(false);
@@ -111,6 +103,10 @@ export const BeforeIScanModal: React.FC<BeforeIScanModalProps> = ({
       setSwapSuccessMessage(null);
     } else {
       setSmartSwapResult(null);
+      setCoachAnswerResult(null);
+      setAgentToolCalls([]);
+      setAgentSource(null);
+      setAgentVerification(null);
       setSwapSuccessMessage(null);
     }
   }, [isOpen]);
@@ -129,110 +125,12 @@ export const BeforeIScanModal: React.FC<BeforeIScanModalProps> = ({
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [isOpen, onClose]);
 
-  const generateSmartSwap = (text: string, parsedAmount: number): SmartSwapData => {
-    const isFood = /food|dinner|eat out|dining|restaurant|cafe|coffee|drinks|beer|burger|swiggy|zomato|hangout|party|craving|biryani|pizza/i.test(text);
-    const isSneakers = /sneaker|shoes|kicks|apparel|shirt|zara/i.test(text);
-    const isEntertainment = /concert|movie|outing|show|theatre|theater|ticket|pvr|inox|film|watch movie/i.test(text);
-
-    // 1. Ensure origCost is numeric and positive
-    const origCost = parsedAmount > 0 ? parsedAmount : 1500;
-
-    // 2. Proportional Goal Delay Reality Check based on user's daily savings rate (~₹140/day)
-    const dailySavingsRate = 140;
-    const delayDays = Math.max(1, Math.round(origCost / dailySavingsRate));
-    const goalDelayText = `Buying this for ${formatINR(origCost)} delays your ${activeGoal.title} Goal Jar by ${delayDays} ${delayDays === 1 ? "day" : "days"}.`;
-
-    // 3. Dynamic Swap Calculation: ensure swapCost is always strictly less than origCost
-    let swapCost: number;
-    let swapTitle: string;
-    let swapDescription: string;
-    let simplerText: string;
-    let primaryPlace: PlaceSwapItem | undefined;
-    let runnerUpPlaces: PlaceSwapItem[] | undefined;
-
-    if (isFood) {
-      const candidates = CURATED_BUDGET_RESTAURANTS.map((spot) => {
-        let cost = spot.estimatedCost;
-        if (origCost <= 400) {
-          cost = Math.min(cost, Math.max(100, Math.round(origCost * 0.45)));
-        } else if (cost >= origCost) {
-          cost = Math.max(150, Math.round(origCost * 0.40));
-        }
-        return { ...spot, estimatedCost: cost };
-      });
-      primaryPlace = candidates[0];
-      runnerUpPlaces = candidates.slice(1, 3);
-      swapCost = primaryPlace.estimatedCost;
-      swapTitle = primaryPlace.displayName;
-      const savedDiff = Math.max(0, origCost - swapCost);
-      swapDescription = `Skip the ${formatINR(origCost)} splurge—grab a meal at ${primaryPlace.displayName} (${primaryPlace.rating}★ on Google, ~${formatINR(primaryPlace.estimatedCost)} for one) instead. Same great food, +${formatINR(savedDiff)} swept straight into your ${activeGoal.title} jar.`;
-      simplerText = `Dine at ${primaryPlace.displayName} (${primaryPlace.rating}★) for ~${formatINR(primaryPlace.estimatedCost)} instead of ${formatINR(origCost)}—have equal fun while saving ${formatINR(savedDiff)} for your ${activeGoal.title}.`;
-    } else if (isEntertainment) {
-      if (origCost > 250) {
-        swapCost = 199;
-      } else {
-        swapCost = Math.min(199, Math.max(50, Math.round((origCost * 0.45) / 10) * 10));
-      }
-      swapTitle = "1-Month Netflix Mobile Plan";
-      const savedDiff = Math.max(0, origCost - swapCost);
-      swapDescription = `Skip the single ${formatINR(origCost)} ticket—grab a 1-month Netflix plan for ${formatINR(swapCost)}, watch 4 new releases this week + unlimited shows all month, and sweep +${formatINR(savedDiff)} to your ${activeGoal.title} jar.`;
-      simplerText = `Spend ${formatINR(swapCost)} for a 1-month Netflix plan instead of one ${formatINR(origCost)} movie ticket, and save ${formatINR(savedDiff)} for your ${activeGoal.title}.`;
-    } else if (isSneakers) {
-      if (origCost === 4500) {
-        swapCost = 1350;
-        swapTitle = "Red Tape / Campus Retro Court Sneakers";
-        const savedDiff = Math.max(0, origCost - swapCost);
-        swapDescription = `Grab a clean pair of Red Tape or Campus retro court sneakers (~₹1,350 on Myntra/Ajio) instead of ₹4,500 branded pairs—same crisp street look, ${formatINR(savedDiff)} saved.`;
-        simplerText = `Grab a clean pair of Red Tape or Campus retro court sneakers (~₹1,350 on Myntra/Ajio) instead of ₹4,500 branded pairs—same crisp street look, ${formatINR(savedDiff)} saved.`;
-      } else {
-        const raw = Math.round((origCost * 0.30) / 50) * 50;
-        swapCost = Math.min(Math.max(50, raw), Math.max(50, origCost - 50));
-        swapTitle = "Red Tape / Campus Retro Court Sneakers";
-        const savedDiff = Math.max(0, origCost - swapCost);
-        swapDescription = `Grab a clean pair of Red Tape or Campus retro court sneakers (~${formatINR(swapCost)} on Myntra/Ajio) instead of ${formatINR(origCost)} branded pairs—same crisp street look, ${formatINR(savedDiff)} saved.`;
-        simplerText = `Spend ${formatINR(swapCost)} on Red Tape/Campus sneakers instead of ${formatINR(origCost)}—same crisp look and save ${formatINR(savedDiff)} for your ${activeGoal.title}.`;
-      }
-    } else {
-      const raw = Math.round((origCost * 0.40) / 50) * 50;
-      swapCost = Math.min(Math.max(50, raw), Math.max(50, origCost - 50));
-      swapTitle = "Curated Feel-Good Alternative";
-      const savedDiff = Math.max(0, origCost - swapCost);
-      swapDescription = `Swap to a quality curated alternative for ${formatINR(swapCost)}—enjoy the moment, ${formatINR(savedDiff)} cheaper.`;
-      simplerText = `Spend ${formatINR(swapCost)} instead of ${formatINR(origCost)}—have fun while saving ${formatINR(savedDiff)} for your ${activeGoal.title}.`;
-    }
-
-    // 4. Dynamic Savings & Sweep Math: strictly bound to savedDifference
-    const savedDifference = Math.max(0, origCost - swapCost);
-    const swapButtonText = isAutoPayPaused
-      ? `Take the Swap • Keep ${formatINR(savedDifference)} in Safe Pool`
-      : `Take the Swap & Sweep ${formatINR(savedDifference)} to Goal Jar`;
-
-    return {
-      originalItem: text || (isFood ? "Food Order" : isSneakers ? "Branded Sneakers" : isEntertainment ? "Entertainment" : "Extra Spend Item"),
-      originalCost: origCost,
-      delayDays,
-      activeGoalTitle: activeGoal.title,
-      goalDelayText,
-      swapTitle,
-      swapDescription,
-      swapCost,
-      savedDifference,
-      swapButtonText,
-      simplerText,
-      isFoodOrHangout: isFood,
-      isEntertainment,
-      isSneakers,
-      primaryPlace,
-      runnerUpPlaces,
-      isLivePlaces: false,
-    };
-  };
-
   const handleSelectRunnerUp = (place: PlaceSwapItem) => {
     if (!smartSwapResult) return;
     const origCost = smartSwapResult.originalCost;
     const newCost = place.estimatedCost;
-    const newSaved = Math.max(0, origCost - newCost);
+    if (newCost >= origCost) return;
+    const newSaved = origCost - newCost;
     const newDesc = `Skip the ${formatINR(origCost)} splurge—grab a meal at ${place.displayName} (${place.rating}★ on Google, ~${formatINR(place.estimatedCost)} for one) instead. Same great food, +${formatINR(newSaved)} swept straight into your ${activeGoal.title} jar.`;
     const newSimpler = `Dine at ${place.displayName} (${place.rating}★) for ~${formatINR(place.estimatedCost)} instead of ${formatINR(origCost)}—have equal fun while saving ${formatINR(newSaved)} for your ${activeGoal.title}.`;
 
@@ -250,67 +148,144 @@ export const BeforeIScanModal: React.FC<BeforeIScanModalProps> = ({
     });
   };
 
-  const handleEvaluate = (textToSubmit?: string, overrideAmount?: number) => {
+  const handleEvaluate = async (textToSubmit?: string, overrideAmount?: number) => {
     const query = (textToSubmit || prompt).trim();
     if (!query && !overrideAmount) return;
 
     setIsLoading(true);
     setSwapSuccessMessage(null);
+    setAgentToolCalls([]);
+    setAgentSource(null);
+    setAgentVerification(null);
 
-    let parsedAmount = overrideAmount || 0;
-    if (!parsedAmount) {
-      parsedAmount = extractQueryAmount(query);
-    }
-    if (!parsedAmount) parsedAmount = 1500;
+    // STEP 1: Classify intent BEFORE anything else ("purchase_check" vs "question")
+    const intentResult = classifyPayGuardIntent(query, overrideAmount);
 
-    const isFood = /food|dinner|eat out|dining|restaurant|cafe|coffee|drinks|beer|burger|swiggy|zomato|hangout|party|craving|biryani|pizza/i.test(query);
+    let apiData: {
+      intent?: "purchase_check" | "question";
+      skipSwapFlow?: boolean;
+      advice?: CoachAnswer;
+      toolCalls?: AgentToolTraceItem[];
+      source?: string;
+      verification?: NumberVerificationResult;
+      purchaseCheck?: PurchaseCheckResult | null;
+    } | null = null;
 
-    setTimeout(() => {
-      const result = generateSmartSwap(query, parsedAmount);
-      setSmartSwapResult(result);
-      setIsLoading(false);
-
-      if (isFood) {
-        getUserCoordinates().then(async (coords) => {
-          try {
-            const { places, isLive } = await fetchNearbyBudgetPlaces({
-              query,
-              lat: coords.lat,
-              lng: coords.lng,
-              originalPrice: parsedAmount,
-            });
-
-            if (places && places.length > 0) {
-              const topPlace = places[0];
-              const runners = places.slice(1, 3);
-              const cost = topPlace.estimatedCost;
-              const saved = Math.max(0, parsedAmount - cost);
-
-              setSmartSwapResult((prev) => {
-                if (!prev) return prev;
-                return {
-                  ...prev,
-                  swapTitle: topPlace.displayName,
-                  swapCost: cost,
-                  savedDifference: saved,
-                  swapDescription: `Skip the ${formatINR(parsedAmount)} splurge—grab a meal at ${topPlace.displayName} (${topPlace.rating}★ on Google, ~${formatINR(topPlace.estimatedCost)} for one) instead. Same great food, +${formatINR(saved)} swept straight into your ${activeGoal.title} jar.`,
-                  simplerText: `Dine at ${topPlace.displayName} (${topPlace.rating}★) for ~${formatINR(topPlace.estimatedCost)} instead of ${formatINR(parsedAmount)}—have equal fun while saving ${formatINR(saved)} for your ${activeGoal.title}.`,
-                  swapButtonText: isAutoPayPaused
-                    ? `Take the Swap • Keep ${formatINR(saved)} in Safe Pool`
-                    : `Take the Swap & Sweep ${formatINR(saved)} to Goal Jar`,
-                  primaryPlace: topPlace,
-                  runnerUpPlaces: runners,
-                  isLivePlaces: isLive,
-                  isFoodOrHangout: true,
-                };
-              });
-            }
-          } catch (err) {
-            console.warn("Async places fetch in modal failed:", err);
-          }
-        });
+    try {
+      const response = await fetch("/api/coach", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ prompt: query, overrideAmount, stream: false }),
+      });
+      if (response.ok) {
+        apiData = await response.json();
       }
-    }, 200);
+    } catch (err) {
+      console.warn("Modal Pay Guard agent request failed:", err);
+    }
+
+    if (apiData?.toolCalls) setAgentToolCalls(apiData.toolCalls);
+    if (apiData?.source) setAgentSource(apiData.source);
+    if (apiData?.verification) setAgentVerification(apiData.verification);
+
+    const resolvedIntent = apiData?.intent || intentResult.intent;
+
+    // Questions ALWAYS go to Money Coach Q&A, never Smart Swaps
+    if (resolvedIntent === "question") {
+      if (apiData?.advice) {
+        setCoachAnswerResult(apiData.advice);
+      }
+      setSmartSwapResult(null);
+      setIsLoading(false);
+      return;
+    }
+
+    const effectiveAmount =
+      apiData?.purchaseCheck?.amount || intentResult.extractedPrice || overrideAmount || 0;
+    const guardedSwap =
+      intentResult.skipSwapFlow || apiData?.skipSwapFlow || effectiveAmount < 100
+        ? null
+        : buildGuardedSmartSwap({
+            query,
+            originalCost: effectiveAmount,
+            activeGoalTitle: activeGoal.title,
+            isAutoPayPaused,
+            delayDaysOverride: apiData?.purchaseCheck?.goalDelayDays,
+            percentOfSafePool: apiData?.purchaseCheck?.percentOfSafePool,
+          });
+
+    // Skip swap flow for <₹100 or if no strictly cheaper swap exists
+    if (!guardedSwap) {
+      const fallbackAdvice: CoachAnswer = apiData?.advice || {
+        id: `micro_${Date.now()}`,
+        question: query,
+        category: "general",
+        directAnswer: `Yes—${formatINR(effectiveAmount)} fits cleanly in your Safe Pool (no swap needed).`,
+        bulletPoints: [
+          `Net Safe Pool has ${formatINR(safePoolAmount)} remaining across ${daysToPayday} days.`,
+          effectiveAmount < 100
+            ? `Amounts under ₹100 skip the Smart Swap flow.`
+            : `No cheaper alternative swap applies to this ${formatINR(effectiveAmount)} purchase.`,
+        ],
+        actionPill: `Safe to Pay ${formatINR(effectiveAmount)}`,
+        actionTone: "green",
+        concreteAction: `Go ahead with ${formatINR(effectiveAmount)}—your bills and goals remain protected.`,
+        simplerOneLiner: `This ${formatINR(effectiveAmount)} spend is small enough that no swap is needed.`,
+      };
+      setCoachAnswerResult(fallbackAdvice);
+      setSmartSwapResult(null);
+      setIsLoading(false);
+      return;
+    }
+
+    setSmartSwapResult(guardedSwap);
+    setCoachAnswerResult(null);
+    setIsLoading(false);
+
+    if (guardedSwap.isFoodOrHangout) {
+      getUserCoordinates().then(async (coords) => {
+        try {
+          const { places, isLive } = await fetchNearbyBudgetPlaces({
+            query,
+            lat: coords.lat,
+            lng: coords.lng,
+            originalPrice: effectiveAmount,
+          });
+
+          const cheaperPlaces = (places || []).filter(
+            (p) => p.estimatedCost > 0 && p.estimatedCost < effectiveAmount
+          );
+
+          if (cheaperPlaces.length > 0) {
+            const topPlace = cheaperPlaces[0];
+            const runners = cheaperPlaces.slice(1, 3);
+            const cost = topPlace.estimatedCost;
+            const saved = effectiveAmount - cost;
+
+            setSmartSwapResult((prev) => {
+              if (!prev) return prev;
+              return {
+                ...prev,
+                swapTitle: topPlace.displayName,
+                swapCost: cost,
+                savedDifference: saved,
+                swapDescription: `Skip the ${formatINR(effectiveAmount)} splurge—grab a meal at ${topPlace.displayName} (${topPlace.rating}★ on Google, ~${formatINR(topPlace.estimatedCost)} for one) instead. Same great food, +${formatINR(saved)} swept straight into your ${activeGoal.title} jar.`,
+                simplerText: `Dine at ${topPlace.displayName} (${topPlace.rating}★) for ~${formatINR(topPlace.estimatedCost)} instead of ${formatINR(effectiveAmount)}—have equal fun while saving ${formatINR(saved)} for your ${activeGoal.title}.`,
+                swapButtonText: isAutoPayPaused
+                  ? `Take the Swap • Keep ${formatINR(saved)} in Safe Pool`
+                  : `Take the Swap & Sweep ${formatINR(saved)} to Goal Jar`,
+                primaryPlace: topPlace,
+                runnerUpPlaces: runners,
+                isLivePlaces: isLive,
+                isFoodOrHangout: true,
+              };
+            });
+          }
+        } catch (err) {
+          console.warn("Async places fetch in modal failed:", err);
+        }
+      });
+    }
   };
 
   const handleAcceptSmartSwap = () => {
@@ -744,6 +719,38 @@ export const BeforeIScanModal: React.FC<BeforeIScanModalProps> = ({
                   </div>
                 )}
               </div>
+
+              {/* Agent Tool Calls Trace */}
+              <AgentToolTrace
+                toolCalls={agentToolCalls}
+                source={agentSource}
+                verification={agentVerification}
+              />
+            </div>
+          )}
+
+          {/* Tool-Calling Agent Coach Answer (for non-swap / bills / category / safe pool queries) */}
+          {coachAnswerResult && (
+            <div className="fintech-card rounded-2xl p-4 bg-gradient-to-br from-white to-slate-50 border border-slate-300 shadow-sm space-y-3 animate-fade-in">
+              <div className="p-3 rounded-xl bg-slate-900 text-white text-xs font-bold">
+                {coachAnswerResult.directAnswer}
+              </div>
+              <ul className="space-y-1.5 text-xs text-slate-700">
+                {coachAnswerResult.bulletPoints.map((pt, i) => (
+                  <li key={i} className="flex items-start gap-2">
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0 mt-1.5" />
+                    <span>{pt}</span>
+                  </li>
+                ))}
+              </ul>
+              <div className="p-2.5 rounded-lg bg-emerald-50 border border-emerald-200 text-xs font-semibold text-emerald-950">
+                👉 {coachAnswerResult.concreteAction}
+              </div>
+              <AgentToolTrace
+                toolCalls={agentToolCalls}
+                source={agentSource}
+                verification={agentVerification}
+              />
             </div>
           )}
         </div>
