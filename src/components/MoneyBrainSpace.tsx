@@ -51,10 +51,10 @@ export const MoneyBrainSpace: React.FC<MoneyBrainSpaceProps> = ({
   onSwitchToScan,
   onSwitchToGoals,
 }) => {
-  const { profile, claimSavings } = useFinancialMemory();
+  const { profile, analysis, claimSavings } = useFinancialMemory();
 
-  // Days left in the monthly cycle (default 16 or from memory context)
-  const daysLeft = 16;
+  // Days left calculated dynamically from today and next payday
+  const daysLeft = analysis.daysRemaining;
 
   // Multi-Bank Live State parsed from SMS alerts
   const [accountState, setAccountState] = useState<ParsedAccountState>({

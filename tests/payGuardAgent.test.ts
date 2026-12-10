@@ -8,6 +8,7 @@ import {
 } from "@/lib/ai/payGuardIntent";
 import {
   calculate_days_spending_allowance,
+  get_safe_pool,
   runOfflinePayGuardAgent,
   verifyReplyNumbersAgainstTools,
 } from "@/lib/ai/payGuardTools";
@@ -19,25 +20,27 @@ test("1. 'how much can I spend in 5 days?' routes as question and computes allow
   assert.equal(extractTimePeriodDays(input), 5);
 
   const intent = classifyPayGuardIntent(input);
-  assert.equal(intent.intent, "question");
+  assert.equal(intent.intent, "budget_question");
   assert.equal(intent.extractedPrice, 0);
   assert.equal(intent.questionSubType, "days_spend_allowance");
   assert.equal(intent.skipSwapFlow, true);
 
+  const pool = get_safe_pool();
   const allowance = calculate_days_spending_allowance(5);
-  // Safe Pool (28,092) / 17 days = 1,652/day * 5 days = 8,260 - 2,500 ring-fenced = 5,760
-  assert.equal(allowance.safePool, 28092);
-  assert.equal(allowance.daysToPayday, 17);
-  assert.equal(allowance.dailySafeSpend, 1652);
-  assert.equal(allowance.grossAllowanceForDays, 8260);
-  assert.equal(allowance.ringFencedEventsAmount, 2500);
-  assert.equal(allowance.spendableAllowanceForDays, 5760);
+  const expectedGross = pool.dailySafeSpend * 5;
+  const expectedSpendable = Math.max(0, expectedGross - pool.ringFencedEventsAmount);
+  assert.equal(allowance.safePool, pool.netSafePool);
+  assert.equal(allowance.daysToPayday, pool.daysLeftInCycle);
+  assert.equal(allowance.dailySafeSpend, pool.dailySafeSpend);
+  assert.equal(allowance.grossAllowanceForDays, expectedGross);
+  assert.equal(allowance.ringFencedEventsAmount, pool.ringFencedEventsAmount);
+  assert.equal(allowance.spendableAllowanceForDays, expectedSpendable);
 
   const agentResult = runOfflinePayGuardAgent(input);
-  assert.equal(agentResult.intent, "question");
+  assert.equal(agentResult.intent, "budget_question");
   assert.equal(agentResult.skipSwapFlow, true);
   assert.equal(agentResult.purchaseCheck, null, "Questions must never invoke Smart Swaps / check_purchase");
-  assert.match(agentResult.reply, /5,760/);
+  assert.match(agentResult.reply, new RegExp(expectedSpendable.toLocaleString("en-IN")));
   assert.match(agentResult.reply, /Working:/i);
   assert.equal(agentResult.verification.isVerified, true);
   assert.equal(agentResult.verification.mismatches.length, 0);
@@ -136,13 +139,13 @@ test("5. 'what if I skip 2 days of eating out?' routes to Money Coach Q&A and ne
   assert.equal(extractTimePeriodDays(input), 2);
 
   const intent = classifyPayGuardIntent(input);
-  assert.equal(intent.intent, "question");
+  assert.equal(intent.intent, "budget_question");
   assert.equal(intent.extractedPrice, 0);
   assert.equal(intent.questionSubType, "skip_dining_days");
   assert.equal(intent.skipSwapFlow, true);
 
   const agentResult = runOfflinePayGuardAgent(input);
-  assert.equal(agentResult.intent, "question");
+  assert.equal(agentResult.intent, "budget_question");
   assert.equal(agentResult.skipSwapFlow, true);
   assert.equal(agentResult.purchaseCheck, null, "Questions must never invoke Smart Swaps");
   assert.ok(

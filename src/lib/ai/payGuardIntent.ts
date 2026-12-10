@@ -1,21 +1,22 @@
 import { CURATED_BUDGET_RESTAURANTS, PlaceSwapItem } from "@/lib/maps/placesService";
-import { extractQueryAmount, formatINR } from "@/lib/utils";
+import { formatINR } from "@/lib/utils";
+import { parseAmount } from "@/lib/ai/parseAmount";
+import { BudgetQuestionSubType, PayGuardIntent, classifyIntent } from "@/lib/ai/classifyIntent";
 
-export type PayGuardIntentType = "purchase_check" | "question";
-
-export type QuestionSubType =
-  | "days_spend_allowance"
-  | "skip_dining_days"
-  | "general_question";
+export type PayGuardIntentType = PayGuardIntent;
+export type QuestionSubType = BudgetQuestionSubType;
 
 export interface PayGuardIntentResult {
-  intent: PayGuardIntentType;
+  intent: PayGuardIntent;
   extractedPrice: number;
+  allAmounts: number[];
   timePeriodDays: number | null;
-  questionSubType: QuestionSubType | null;
+  questionSubType: BudgetQuestionSubType | null;
   category: string;
   skipSwapFlow: boolean;
   skipSwapReason?: string;
+  clarifyingQuestion: string | null;
+  language: "english" | "hinglish";
 }
 
 export interface GuardedSmartSwapResult {
@@ -38,143 +39,41 @@ export interface GuardedSmartSwapResult {
   isLivePlaces: boolean;
 }
 
-/**
- * Extracts a time period in days from phrases like "5 days", "2 weeks", "24 hours".
- * Returns null if no time period phrase is present.
- */
 export function extractTimePeriodDays(query: string): number | null {
-  if (!query) return null;
-  const match = query.match(
-    /\b(\d+(?:\.\d+)?)\s*(days?|weeks?|months?|hours?|hrs?)\b/i
-  );
-  if (!match) return null;
-
-  const value = parseFloat(match[1]);
-  if (!Number.isFinite(value) || value <= 0) return null;
-
-  const unit = match[2].toLowerCase();
-  if (unit.startsWith("week")) return Math.round(value * 7);
-  if (unit.startsWith("month")) return Math.round(value * 30);
-  if (unit.startsWith("hour") || unit.startsWith("hr")) {
-    return Math.max(1, Math.round(value / 24));
-  }
-  return Math.round(value);
+  const periods = parseAmount(query).timePeriodsInDays;
+  return periods.length > 0 ? periods[0] : null;
 }
 
-/**
- * Strict price extractor delegated to shared extractQueryAmount() in utils.
- */
 export function extractStrictPrice(query: string): number {
-  return extractQueryAmount(query);
+  return parseAmount(query).primaryAmount;
 }
 
-export function detectCategoryFromQuery(query: string): string {
-  const q = (query || "").toLowerCase();
-  if (/sneaker|shoe|footwear|kick/i.test(q)) return "Sneakers & Footwear";
-  if (/apparel|shirt|jacket|zara|h&m|clothes|fashion/i.test(q)) return "Apparel & Shopping";
-  if (/dinner|lunch|food|eat out|dining|restaurant|cafe|coffee|drinks|beer|swiggy|zomato|biryani|pizza/i.test(q)) {
-    return "Dining & Social";
-  }
-  if (/concert|movie|outing|ticket|pvr|inox|show/i.test(q)) return "Entertainment & Outings";
-  if (/iphone|headphone|watch|gadget|macbook|tech|earbud/i.test(q)) return "Tech & Gear";
-  if (/zepto|blinkit|grocer/i.test(q)) return "Quick Commerce & Groceries";
-  return "General Extra Spend";
-}
-
-/**
- * Step 1 Intent Classifier:
- * Classifies EVERY user input as either "purchase_check" or "question" before any swap or amount logic runs.
- * Questions always route to Money Coach Q&A, never Smart Swaps.
- */
 export function classifyPayGuardIntent(
   query: string,
   overrideAmount?: number
 ): PayGuardIntentResult {
-  const trimmed = (query || "").trim();
-  const q = trimmed.toLowerCase();
-  const timePeriodDays = extractTimePeriodDays(trimmed);
-  const category = detectCategoryFromQuery(trimmed);
+  const res = classifyIntent(query, overrideAmount);
+  const skipSwapFlow =
+    res.intent !== "purchase_check" || res.extractedPrice < 100;
 
-  // Explicit preset/override amount from a Smart Swap button is always a purchase check
-  if (typeof overrideAmount === "number" && overrideAmount > 0) {
-    const skipSwapFlow = overrideAmount < 100;
-    return {
-      intent: "purchase_check",
-      extractedPrice: overrideAmount,
-      timePeriodDays,
-      questionSubType: null,
-      category,
-      skipSwapFlow,
-      skipSwapReason: skipSwapFlow
-        ? "Amounts under ₹100 skip the Smart Swap flow."
-        : undefined,
-    };
-  }
-
-  // Budget-planning question: "how much can I spend in N days?" / "how much to spend for 5 days"
-  const isDaysSpendQuestion =
-    /\bhow much\b/i.test(q) && timePeriodDays !== null;
-  if (isDaysSpendQuestion) {
-    return {
-      intent: "question",
-      extractedPrice: 0,
-      timePeriodDays,
-      questionSubType: "days_spend_allowance",
-      category,
-      skipSwapFlow: true,
-      skipSwapReason: "Questions go to Money Coach Q&A, never Smart Swaps.",
-    };
-  }
-
-  // Hypothetical skip question: "what if I skip 2 days of eating out?"
-  const isSkipEatingOutQuestion =
-    /\bwhat if\b/i.test(q) &&
-    /\bskip\b/i.test(q) &&
-    (timePeriodDays !== null || /eat|food|dining|coffee|order/i.test(q));
-  if (isSkipEatingOutQuestion) {
-    return {
-      intent: "question",
-      extractedPrice: 0,
-      timePeriodDays: timePeriodDays || 1,
-      questionSubType: "skip_dining_days",
-      category: "Dining & Social",
-      skipSwapFlow: true,
-      skipSwapReason: "Questions go to Money Coach Q&A, never Smart Swaps.",
-    };
-  }
-
-  // General analytical / hypothetical / coaching questions (no direct item price)
-  const isHypotheticalOrAnalyticalQuestion =
-    /\b(how much|what if|why|how does|how do|sip vs|which category|what are my|tell me|explain|spending the most|breakdown|show my)\b/i.test(
-      q
-    );
-
-  const extractedPrice = extractStrictPrice(trimmed);
-
-  if (isHypotheticalOrAnalyticalQuestion || extractedPrice <= 0) {
-    return {
-      intent: "question",
-      extractedPrice: 0,
-      timePeriodDays,
-      questionSubType: "general_question",
-      category,
-      skipSwapFlow: true,
-      skipSwapReason: "Questions go to Money Coach Q&A, never Smart Swaps.",
-    };
-  }
-
-  // It is a purchase check with a genuine extracted price
-  const skipSwapFlow = extractedPrice < 100;
   return {
-    intent: "purchase_check",
-    extractedPrice,
-    timePeriodDays,
-    questionSubType: null,
-    category,
+    intent: res.intent,
+    extractedPrice: res.extractedPrice,
+    allAmounts: res.allAmounts,
+    timePeriodDays: res.timePeriodDays,
+    questionSubType: res.questionSubType,
+    category: res.category,
     skipSwapFlow,
-    skipSwapReason: skipSwapFlow
-      ? `Purchase of ₹${extractedPrice} is under ₹100, so the Smart Swap flow is skipped.`
-      : undefined,
+    skipSwapReason:
+      res.intent === "unclear"
+        ? "Unclear intent asks one clarifying question."
+        : res.intent === "budget_question"
+        ? "Budget questions go to Money Coach Q&A, never Smart Swaps."
+        : res.extractedPrice < 100
+        ? `Purchase of ₹${res.extractedPrice} is under ₹100, so the Smart Swap flow is skipped.`
+        : undefined,
+    clarifyingQuestion: res.clarifyingQuestion,
+    language: res.language,
   };
 }
 
@@ -207,16 +106,18 @@ export function buildGuardedSmartSwap(params: {
 
   const text = (query || "").trim();
   const isFood =
-    /food|dinner|lunch|eat out|dining|restaurant|cafe|coffee|drinks|beer|burger|swiggy|zomato|hangout|party|craving|biryani|pizza/i.test(
+    /food|khana|dinner|lunch|eat\s+out|dining|restaurant|cafe|coffee|chai|drinks|beer|burger|swiggy|zomato|hangout|party|craving|biryani|pizza/i.test(
       text
     );
-  const isSneakers = /sneaker|shoes|footwear|kicks|apparel|shirt|zara/i.test(text);
+  const isSneakers = /sneaker|shoes|joote|joota|footwear|kicks|apparel|shirt|jacket|kapde|zara/i.test(
+    text
+  );
   const isEntertainment =
-    /concert|movie|outing|show|theatre|theater|ticket|pvr|inox|film|watch movie/i.test(
+    /concert|movie|outing|show|theatre|theater|ticket|pvr|inox|film|watch\s+movie/i.test(
       text
     );
   const isWatch =
-    /watch|mechanical|tissot|timepiece|horology/i.test(text) || originalCost === 14990;
+    /watch|ghadi|mechanical|tissot|timepiece|horology/i.test(text) || originalCost === 14990;
 
   const delayDays = delayDaysOverride ?? Math.max(1, Math.round(originalCost / 140));
   const goalDelayText =
@@ -268,7 +169,7 @@ export function buildGuardedSmartSwap(params: {
     swapDescription = `Skip the single ${formatINR(originalCost)} ticket—grab a monthly Netflix plan for ${formatINR(swapCost)}, watch new releases and unlimited shows all month, and sweep +${formatINR(savedDiff)} to your ${activeGoalTitle} jar.`;
     simplerText = `Spend ${formatINR(swapCost)} for a monthly Netflix plan instead of one ${formatINR(originalCost)} ticket, and save ${formatINR(savedDiff)} for your ${activeGoalTitle}.`;
   } else if (isSneakers) {
-    const isFootwear = /sneaker|shoes|footwear|kicks/i.test(text);
+    const isFootwear = /sneaker|shoes|joote|joota|footwear|kicks/i.test(text);
     swapCost =
       originalCost === 4500 && isFootwear
         ? 1350
@@ -291,7 +192,6 @@ export function buildGuardedSmartSwap(params: {
     simplerText = `Spend ${formatINR(swapCost)} instead of ${formatINR(originalCost)}—have fun while saving ${formatINR(savedDiff)} for your ${activeGoalTitle}.`;
   }
 
-  // Final guardrail guarantee: swapCost must ALWAYS be strictly lower than originalCost
   if (swapCost >= originalCost) {
     return null;
   }

@@ -40,11 +40,10 @@ export const RunOutDayPredictor: React.FC = () => {
 
           {isOverspending ? (
             <span
-              className={`inline-flex items-center gap-1 text-[11px] font-mono font-semibold px-2.5 py-0.5 rounded-full ${
-                isCritical
+              className={`inline-flex items-center gap-1 text-[11px] font-mono font-semibold px-2.5 py-0.5 rounded-full ${isCritical
                   ? "bg-rose-50 text-rose-700 border border-rose-200"
                   : "bg-amber-50 text-amber-700 border border-amber-200"
-              }`}
+                }`}
             >
               <AlertCircle className="w-3 h-3" />
               <span>Spend Speed: High / Overspending</span>
@@ -73,7 +72,7 @@ export const RunOutDayPredictor: React.FC = () => {
               Weekend Headroom
             </span>
             <span className="text-base font-bold text-emerald-700">
-              {formatINR(Math.round((analysis.remainingMonthlyPool || 30592) * 0.25))} <span className="text-xs text-slate-500 font-normal">buffer</span>
+              {formatINR(Math.round(analysis.remainingMonthlyPool * 0.25))} <span className="text-xs text-slate-500 font-normal">buffer</span>
             </span>
           </div>
         </div>
@@ -97,9 +96,8 @@ export const RunOutDayPredictor: React.FC = () => {
             {/* Projected runway */}
             {projectedRunOutDay > currentDayOfMonth ? (
               <div
-                className={`h-full ${
-                  isSqueezeRisk ? "bg-amber-400" : "bg-emerald-500"
-                }`}
+                className={`h-full ${isSqueezeRisk ? "bg-amber-400" : "bg-emerald-500"
+                  }`}
                 style={{
                   width: `${((Math.min(daysInMonth, projectedRunOutDay) - currentDayOfMonth) / daysInMonth) * 100}%`,
                 }}

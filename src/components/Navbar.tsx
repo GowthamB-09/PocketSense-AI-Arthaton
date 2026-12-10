@@ -4,6 +4,7 @@ import React, { useState } from "react";
 import { useFinancialMemory } from "@/lib/memory/memoryContext";
 import { Transaction } from "@/types";
 import { formatINR } from "@/lib/utils";
+import { computeSafePool } from "@/lib/finance/safePool";
 import {
   Sparkles,
   Sliders,
@@ -48,10 +49,8 @@ export const Navbar: React.FC<NavbarProps> = ({
 
   const totalLinkedBankCash = profile.totalLinkedBankCash ?? 48500;
   const upcomingCardDues = profile.creditCardDues ?? 17908;
-  const ringFencedEventsAmount = (profile.calendarEvents || [])
-    .filter((e) => e.isPreLocked && !e.isPaid && e.category !== "autopay")
-    .reduce((sum, e) => sum + (e.budget || 0), 0);
-  const totalSafePool = Math.max(0, totalLinkedBankCash - upcomingCardDues - ringFencedEventsAmount);
+  const ringFencedEventsAmount = analysis.ringFencedEventsAmount ?? 0;
+  const totalSafePool = analysis.remainingMonthlyPool;
   const isSafePoolEmpty = totalSafePool <= 0;
   const isBelowCardDues = totalSafePool <= upcomingCardDues;
 
@@ -196,7 +195,13 @@ export const Navbar: React.FC<NavbarProps> = ({
 
     updateCreditCardDues(newCardDues, newBankCash);
 
-    const newSafePool = Math.max(0, newBankCash - newCardDues - ringFencedEventsAmount);
+    const newSafePool = computeSafePool({
+      income: salary,
+      fixedBills: profile.fixedEssentials || 32000,
+      spent: analysis.discretionarySpentSoFar + pick.amount,
+      ringFencedEvents: ringFencedEventsAmount,
+      upcomingCardDues: newCardDues,
+    }).safePool;
 
     if (newSafePool <= 0) {
       setSyncAlert("Safe Pool reached ₹0! Click ‘Reset Demo’ to test again.");
@@ -262,18 +267,18 @@ export const Navbar: React.FC<NavbarProps> = ({
             <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-50 border border-slate-200 text-slate-700">
               <Mail className="w-3 h-3 text-blue-600" />
               <span>Gmail Bank/Card Auto-Forward:</span>
-              <span className="text-emerald-700 font-bold flex items-center gap-1">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                ON
+              <span className="text-amber-700 font-bold flex items-center gap-1">
+                <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />
+                Demo
               </span>
             </div>
 
             <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-50 border border-slate-200 text-slate-700">
               <Radio className="w-3 h-3 text-emerald-600" />
               <span>Phone UPI Webhook:</span>
-              <span className="text-emerald-700 font-bold flex items-center gap-1">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                ON
+              <span className="text-amber-700 font-bold flex items-center gap-1">
+                <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />
+                Demo
               </span>
             </div>
           </div>
@@ -340,7 +345,7 @@ export const Navbar: React.FC<NavbarProps> = ({
             <div className="hidden md:flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-mono text-slate-700 bg-slate-50 border border-slate-200 shadow-xs">
               <Calendar className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
               <span className="font-semibold text-xs">
-                {analysis?.daysRemaining || 17}d to Payday
+                {analysis.daysRemaining}d to Payday
               </span>
             </div>
 

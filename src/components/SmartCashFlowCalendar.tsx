@@ -93,6 +93,7 @@ export const SmartCashFlowCalendar: React.FC<SmartCashFlowCalendarProps> = ({
 }) => {
   const {
     profile,
+    analysis,
     addCalendarEvent,
     deleteCalendarEvent,
     togglePreLock,
@@ -120,10 +121,14 @@ export const SmartCashFlowCalendar: React.FC<SmartCashFlowCalendarProps> = ({
     setSelectedDateStr(realDateStr);
   }, []);
 
-  // New Event Form State
+  // New Event Form State (default date relative to today, never hardcoded in the past)
   const [formCategory, setFormCategory] = useState<CalendarEventCategory>("birthday");
   const [formTitle, setFormTitle] = useState<string>("Aarav's Birthday Gift");
-  const [formDate, setFormDate] = useState<string>("2026-11-26");
+  const [formDate, setFormDate] = useState<string>(() => {
+    const now = new Date();
+    const upcoming = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 6);
+    return `${upcoming.getFullYear()}-${String(upcoming.getMonth() + 1).padStart(2, "0")}-${String(upcoming.getDate()).padStart(2, "0")}`;
+  });
   const [formBudget, setFormBudget] = useState<string>("2500");
   const [formPreLock, setFormPreLock] = useState<boolean>(true);
 
@@ -131,7 +136,6 @@ export const SmartCashFlowCalendar: React.FC<SmartCashFlowCalendarProps> = ({
     return Array.isArray(profile.calendarEvents) ? profile.calendarEvents : [];
   }, [profile.calendarEvents]);
 
-  const totalLinkedBankCash = profile.totalLinkedBankCash ?? 48500;
   const upcomingCardDues = profile.creditCardDues ?? 17908;
 
   // Standout Feature A: Ring-Fenced Event Shield calculations
@@ -143,8 +147,8 @@ export const SmartCashFlowCalendar: React.FC<SmartCashFlowCalendarProps> = ({
     return ringFencedEvents.reduce((sum, e) => sum + (e.budget || 0), 0);
   }, [ringFencedEvents]);
 
-  // NET SAFE CASH POOL (Total Linked Bank Cash − Upcoming Card Dues − Ring-Fenced Calendar Events)
-  const netSafeCashPool = Math.max(0, totalLinkedBankCash - upcomingCardDues - totalRingFencedAmount);
+  // Unified Safe Pool from single source of truth
+  const netSafeCashPool = analysis.remainingMonthlyPool;
 
   // AutoPay Bill Due Dates in current month for collision detection
   const autoPayBills = useMemo(() => {
@@ -377,13 +381,26 @@ export const SmartCashFlowCalendar: React.FC<SmartCashFlowCalendarProps> = ({
         <div className="flex items-center gap-1.5">
           <span className="w-2.5 h-2.5 rounded-full bg-rose-500 shrink-0" />
           <span className="font-semibold text-slate-700">AutoPay Bills</span>
-          <span className="text-[10px] text-slate-400 font-mono hidden sm:inline">(Nov 24, Nov 27)</span>
+          <span className="text-[10px] text-slate-400 font-mono hidden sm:inline">
+            ({autoPayBills.slice(0, 2).map((b) => {
+              const d = new Date(b.date + "T00:00:00");
+              return isNaN(d.getTime()) ? b.date : d.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+            }).join(", ") || "None scheduled"})
+          </span>
         </div>
 
         <div className="flex items-center gap-1.5">
           <span className="w-2.5 h-2.5 rounded-full bg-purple-500 shrink-0" />
           <span className="font-semibold text-slate-700">Events &amp; Gifts</span>
-          <span className="text-[10px] text-slate-400 font-mono hidden sm:inline">(Nov 26: Aarav)</span>
+          <span className="text-[10px] text-slate-400 font-mono hidden sm:inline">
+            ({(() => {
+              const firstEvt = events.find((e) => e.category !== "autopay" && e.category !== "payday");
+              if (!firstEvt) return "Upcoming events";
+              const d = new Date(firstEvt.date + "T00:00:00");
+              const dateLabel = isNaN(d.getTime()) ? firstEvt.date : d.toLocaleDateString("en-US", { month: "short", day: "numeric" });
+              return `${dateLabel}: ${firstEvt.title.split("'s")[0]}`;
+            })()})
+          </span>
         </div>
 
         <div

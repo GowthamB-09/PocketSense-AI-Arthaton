@@ -10,8 +10,14 @@ import {
   buildGuardedSmartSwap,
   classifyPayGuardIntent,
 } from "@/lib/ai/payGuardIntent";
-import { AgentToolTraceItem, NumberVerificationResult, PurchaseCheckResult } from "@/lib/ai/payGuardTools";
+import {
+  AgentToolTraceItem,
+  NumberVerificationResult,
+  PurchaseCheckResult,
+  runOfflinePayGuardAgent,
+} from "@/lib/ai/payGuardTools";
 import { AgentToolTrace } from "@/components/AgentToolTrace";
+import { validateState } from "@/lib/finance/safePool";
 import {
   Zap,
   X,
@@ -53,7 +59,7 @@ export const BeforeIScanModal: React.FC<BeforeIScanModalProps> = ({
   isOpen,
   onClose,
 }) => {
-  const { profile, analysis, recordSmartSwap, isAutoPayPaused } = useFinancialMemory();
+  const { profile, analysis, transactions, recordSmartSwap, isAutoPayPaused } = useFinancialMemory();
   const [prompt, setPrompt] = useState("");
   const [isLoading, setIsLoading] = useState(false);
   const [smartSwapResult, setSmartSwapResult] = useState<SmartSwapData | null>(null);
@@ -66,8 +72,8 @@ export const BeforeIScanModal: React.FC<BeforeIScanModalProps> = ({
   const [showBufferTooltip, setShowBufferTooltip] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
 
-  const safePoolAmount = analysis.remainingMonthlyPool > 0 ? analysis.remainingMonthlyPool : 30592;
-  const daysToPayday = analysis.daysRemaining || 17;
+  const safePoolAmount = analysis.remainingMonthlyPool;
+  const daysToPayday = analysis.daysRemaining;
 
   const activeGoal = profile.goals && profile.goals.length > 0
     ? profile.goals[0]
@@ -158,16 +164,47 @@ export const BeforeIScanModal: React.FC<BeforeIScanModalProps> = ({
     setAgentSource(null);
     setAgentVerification(null);
 
-    // STEP 1: Classify intent BEFORE anything else ("purchase_check" vs "question")
+    // STEP 0: Validate financial state BEFORE every Pay Guard answer
+    const stateValidation = validateState({
+      income: profile.monthlySalary,
+      fixedBills: profile.fixedEssentials,
+      spent: analysis.discretionarySpentSoFar,
+      ringFencedEvents: analysis.ringFencedEventsAmount ?? 0,
+      safePool: safePoolAmount,
+      salaryCreditDay: profile.salaryCreditDay || 1,
+      daysToPayday,
+      transactions,
+      calendarEvents: profile.calendarEvents,
+    });
+    if (!stateValidation.isValid) {
+      setCoachAnswerResult({
+        id: `state_invalid_${Date.now()}`,
+        question: query,
+        category: "general",
+        directAnswer: "Data needs attention",
+        bulletPoints: stateValidation.reasons,
+        actionPill: "Data needs attention",
+        actionTone: "amber",
+        concreteAction: stateValidation.reasons[0] || "Review Settings or Calendar events and try again.",
+        simplerOneLiner: `Data needs attention: ${stateValidation.reasons.join(" ")}`,
+      });
+      setSmartSwapResult(null);
+      setIsLoading(false);
+      return;
+    }
+
+    // STEP 1: Classify intent BEFORE anything else ("purchase_check" | "budget_question" | "gift_budget" | "lend_or_transfer" | "unclear")
     const intentResult = classifyPayGuardIntent(query, overrideAmount);
 
     let apiData: {
-      intent?: "purchase_check" | "question";
+      intent?: "purchase_check" | "budget_question" | "gift_budget" | "lend_or_transfer" | "unclear";
+      verdict?: "APPROVED" | "CAUTION" | "BLOCKED" | "CLARIFY";
       skipSwapFlow?: boolean;
       advice?: CoachAnswer;
       toolCalls?: AgentToolTraceItem[];
       source?: string;
       verification?: NumberVerificationResult;
+      stateValidation?: { isValid: boolean; statusLabel: string; reasons: string[] };
       purchaseCheck?: PurchaseCheckResult | null;
     } | null = null;
 
@@ -188,12 +225,41 @@ export const BeforeIScanModal: React.FC<BeforeIScanModalProps> = ({
     if (apiData?.source) setAgentSource(apiData.source);
     if (apiData?.verification) setAgentVerification(apiData.verification);
 
+    if (apiData?.stateValidation && !apiData.stateValidation.isValid && apiData.advice) {
+      setCoachAnswerResult(apiData.advice);
+      setSmartSwapResult(null);
+      setIsLoading(false);
+      return;
+    }
+
     const resolvedIntent = apiData?.intent || intentResult.intent;
 
-    // Questions ALWAYS go to Money Coach Q&A, never Smart Swaps
-    if (resolvedIntent === "question") {
+    // Non-purchase intents ALWAYS go to Money Coach Q&A / Verdict Card, never Smart Swaps
+    if (
+      resolvedIntent === "budget_question" ||
+      resolvedIntent === "unclear" ||
+      resolvedIntent === "gift_budget" ||
+      resolvedIntent === "lend_or_transfer"
+    ) {
       if (apiData?.advice) {
         setCoachAnswerResult(apiData.advice);
+      } else if (resolvedIntent === "gift_budget" || resolvedIntent === "lend_or_transfer") {
+        setCoachAnswerResult(runOfflinePayGuardAgent(query).advice);
+      } else if (intentResult.clarifyingQuestion) {
+        setCoachAnswerResult({
+          id: `clarify_${Date.now()}`,
+          question: query,
+          category: "general",
+          directAnswer: intentResult.clarifyingQuestion,
+          bulletPoints: [
+            "Share a ₹ price and item to check affordability.",
+            "Or ask a budget question like 'How much can I spend in 5 days?'.",
+          ],
+          actionPill: "Clarification Needed",
+          actionTone: "blue",
+          concreteAction: intentResult.clarifyingQuestion,
+          simplerOneLiner: intentResult.clarifyingQuestion,
+        });
       }
       setSmartSwapResult(null);
       setIsLoading(false);

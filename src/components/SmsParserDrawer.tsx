@@ -134,7 +134,10 @@ export const SmsParserDrawer: React.FC<SmsParserDrawerProps> = ({
             </div>
             <div>
               <h3 className="text-sm font-bold text-slate-900 tracking-tight">
-                Auto-Track Spends
+                Auto-Track Spends{" "}
+                <span className="ml-1.5 text-[10px] font-mono px-1.5 py-0.5 rounded-full bg-amber-50 text-amber-800 border border-amber-200 font-semibold">
+                  Demo
+                </span>
               </h3>
               <p className="text-xs text-slate-500">Zero daily manual logging • Device sync &amp; monthly statements</p>
             </div>

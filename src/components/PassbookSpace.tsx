@@ -3,6 +3,7 @@
 import React, { useState, useMemo, useEffect } from "react";
 import { useFinancialMemory } from "@/lib/memory/memoryContext";
 import { TransactionHistory } from "@/components/TransactionHistory";
+import { formatINR } from "@/lib/utils";
 import {
   Smartphone,
   Mail,
@@ -28,7 +29,7 @@ export type SpendCategory =
   | "Entertainment & Outings";
 
 export const PassbookSpace: React.FC<PassbookSpaceProps> = () => {
-  const { profile } = useFinancialMemory();
+  const { analysis } = useFinancialMemory();
   const [activeTab, setActiveTab] = useState<"autopilot-sync" | "insights" | "ledger">("autopilot-sync");
   const [copiedEmail, setCopiedEmail] = useState(false);
   const [activeTooltip, setActiveTooltip] = useState<"email" | "sms" | null>(null);
@@ -46,19 +47,9 @@ export const PassbookSpace: React.FC<PassbookSpaceProps> = () => {
     }
   }, [activeTooltip]);
 
-  // Sync Spent This Month 1:1 with Top Salary Bar
-  const takeHomeSalary = Math.max(1, profile.monthlySalary || 75000);
-  const fixedBills = profile.fixedEssentials || 32000;
-  const totalLinkedBankCash = profile.totalLinkedBankCash ?? 48500;
-  const upcomingCardDues = profile.creditCardDues ?? 17908;
-
-  const ringFencedEventsAmount = (profile.calendarEvents || [])
-    .filter((e) => e.isPreLocked && !e.isPaid && e.category !== "autopay")
-    .reduce((sum, e) => sum + (e.budget || 0), 0);
-
-  const totalSafePool = Math.max(0, totalLinkedBankCash - upcomingCardDues - ringFencedEventsAmount);
-  const maxSpendableBudget = Math.max(0, takeHomeSalary - fixedBills);
-  const totalSpentThisMonth = Math.min(maxSpendableBudget, Math.max(0, maxSpendableBudget - totalSafePool));
+  // Sync Spent This Month 1:1 with single Safe Pool model
+  const totalSpentThisMonth = analysis.discretionarySpentSoFar;
+  const upcomingCardDues = analysis.creditCardDues;
 
   // Dynamically allocate category breakdown to sum 100% to totalSpentThisMonth
   const foodAmt = Math.round(totalSpentThisMonth * 0.38);
@@ -219,8 +210,8 @@ export const PassbookSpace: React.FC<PassbookSpaceProps> = () => {
                         </div>
                       )}
                     </div>
-                    <span className="text-[10px] font-mono font-bold px-1.5 py-0.2 rounded bg-emerald-50 text-emerald-700 border border-emerald-200">
-                      ON
+                    <span className="text-[10px] font-mono font-bold px-1.5 py-0.2 rounded bg-amber-50 text-amber-800 border border-amber-200">
+                      Demo
                     </span>
                   </div>
                   <span className="text-xs font-mono text-slate-500 truncate block">
@@ -269,8 +260,8 @@ export const PassbookSpace: React.FC<PassbookSpaceProps> = () => {
                         </div>
                       )}
                     </div>
-                    <span className="text-[10px] font-mono font-bold px-1.5 py-0.2 rounded bg-emerald-50 text-emerald-700 border border-emerald-200">
-                      ON
+                    <span className="text-[10px] font-mono font-bold px-1.5 py-0.2 rounded bg-amber-50 text-amber-800 border border-amber-200">
+                      Demo
                     </span>
                   </div>
                   <span className="text-xs font-mono text-slate-500 truncate block">
@@ -278,9 +269,9 @@ export const PassbookSpace: React.FC<PassbookSpaceProps> = () => {
                   </span>
                 </div>
               </div>
-              <span className="text-[10px] font-mono font-semibold px-2 py-1 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 shrink-0 flex items-center gap-1">
-                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                Active
+              <span className="text-[10px] font-mono font-semibold px-2 py-1 rounded-full bg-amber-50 text-amber-800 border border-amber-200 shrink-0 flex items-center gap-1">
+                <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />
+                Demo
               </span>
             </div>
           </div>
@@ -444,7 +435,7 @@ export const PassbookSpace: React.FC<PassbookSpaceProps> = () => {
                 </span>
               </div>
               <p className="text-xs text-slate-600 leading-relaxed">
-                You have spent <strong>₹{totalSpentThisMonth.toLocaleString("en-IN")}</strong> this month across your 4 primary categories. Discretionary spending remains within safe boundaries, keeping your bank cash protected for upcoming card dues (₹17,908) and month-end savings.
+                You have spent <strong>₹{totalSpentThisMonth.toLocaleString("en-IN")}</strong> this month across your 4 primary categories (including card swipes—not counted twice against Safe Pool while {formatINR(upcomingCardDues)} card dues are tracked for Risk Guard).
               </p>
             </div>
           </div>

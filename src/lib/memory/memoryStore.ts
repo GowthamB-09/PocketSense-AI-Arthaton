@@ -7,152 +7,66 @@ import {
 } from "@/types";
 import {
   INITIAL_GOAL_JARS,
-  INITIAL_SPENDING_TRAPS,
   INITIAL_CALENDAR_EVENTS,
   SYNTHETIC_DEMO_PROFILE,
   SYNTHETIC_TRANSACTIONS,
 } from "../demo/syntheticStudentData";
+import {
+  calculateDaysToPayday,
+  computeSafePoolFromState,
+  sanitizeCalendarEventsRelativeToToday,
+} from "@/lib/finance/safePool";
 
 const STORAGE_KEY_PROFILE = "pocketsense_prof_profile_v8";
 const STORAGE_KEY_TRANSACTIONS = "pocketsense_prof_transactions_v8";
 
 /**
- * Calculates automated salary cycle details based on salary credit day and real clock
- * NO DAILY MANUAL INPUT REQUIRED:
- * - If salaryDay is 1st of month: tracks automatically from 1st of month to 1st of next month.
- * - If salaryDay is 25th: tracks automatically from 25th of month to 25th of next month.
- * - Automatically rolls over on payday!
+ * Calculates salary cycle details directly from today's date and the next payday date.
+ * Automatically rolls payday to next month if payday has already passed.
  */
-export function getSalaryCycleDetails(
-  salaryCreditDay: number = 1,
-  useRealDate: boolean = true,
-  fallbackCycleDay: number = 14
-) {
-  const now = new Date();
-
-  // If in demo simulation mode:
-  if (!useRealDate) {
-    const simulatedDay = fallbackCycleDay || 14;
-    const totalDays = 30;
-    const daysRemaining = Math.max(1, totalDays - simulatedDay + 1);
-    return {
-      cycleDay: simulatedDay,
-      totalDaysInCycle: totalDays,
-      daysRemaining,
-      dateLabel: `Day ${simulatedDay} of ${totalDays}`,
-      nextPaydayLabel: `${daysRemaining} days left until next salary`,
-      isPayday: simulatedDay === 1,
-    };
-  }
-
-  // Automated Real Calendar Clock:
-  const todayDate = now.getDate();
-  const currentMonth = now.getMonth();
-  const currentYear = now.getFullYear();
-
-  let cycleStart: Date;
-  let nextSalaryDate: Date;
-
-  if (salaryCreditDay === 1) {
-    cycleStart = new Date(currentYear, currentMonth, 1);
-    nextSalaryDate = new Date(currentYear, currentMonth + 1, 1);
-  } else {
-    if (todayDate >= salaryCreditDay) {
-      cycleStart = new Date(currentYear, currentMonth, salaryCreditDay);
-      nextSalaryDate = new Date(currentYear, currentMonth + 1, salaryCreditDay);
-    } else {
-      cycleStart = new Date(currentYear, currentMonth - 1, salaryCreditDay);
-      nextSalaryDate = new Date(currentYear, currentMonth, salaryCreditDay);
-    }
-  }
-
-  const oneDayMs = 1000 * 60 * 60 * 24;
-  const totalDaysInCycle = Math.max(28, Math.round((nextSalaryDate.getTime() - cycleStart.getTime()) / oneDayMs));
-
-  // Which day of the salary cycle is today (1-indexed, day 1 is payday)
-  const diffFromStart = Math.floor((now.getTime() - cycleStart.getTime()) / oneDayMs);
-  const cycleDay = Math.min(totalDaysInCycle, Math.max(1, diffFromStart + 1));
-
-  // Days remaining in cycle until next salary arrives (inclusive of today)
-  const diffUntilNext = Math.ceil((nextSalaryDate.getTime() - now.getTime()) / oneDayMs);
-  const daysRemaining = Math.max(1, diffUntilNext);
-
-  const monthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-  const formattedToday = `${monthNames[now.getMonth()]} ${now.getDate()}`;
-  const formattedNextSalary = `${monthNames[nextSalaryDate.getMonth()]} ${nextSalaryDate.getDate()}`;
-
-  const isPayday = cycleDay === 1;
-  const dateLabel = isPayday
-    ? `${formattedToday} (Day 1 — Payday! 🎉)`
-    : `${formattedToday} (Day ${cycleDay} of ${totalDaysInCycle})`;
-  const nextPaydayLabel = `Next salary on ${formattedNextSalary} (${daysRemaining} days left)`;
-
-  return {
-    cycleDay,
-    totalDaysInCycle,
-    daysRemaining,
-    dateLabel,
-    nextPaydayLabel,
-    isPayday,
-  };
+export function getSalaryCycleDetails(salaryCreditDay: number = 1) {
+  return calculateDaysToPayday(salaryCreditDay);
 }
 
 /**
  * Calculates daily budget analysis for young working professionals
- * Automatically tracks calendar pacing without requiring any daily manual input
+ * using the single unified Safe Pool formula:
+ *   Safe Pool = income − fixed bills − spent − ring-fenced events
  */
 export function calculateDailyBudgetAnalysis(
   profile: FinancialMemoryProfile,
   transactions: Transaction[]
 ): DailyBudgetAnalysis {
-  const isRealDate = profile.useRealCalendarDate ?? false;
+  const isRealDate = true;
   const salaryDay = profile.salaryCreditDay || 1;
-
-  const cycle = getSalaryCycleDetails(salaryDay, isRealDate, profile.currentDayOfMonth);
+  const cycle = getSalaryCycleDetails(salaryDay);
 
   const currentDayOfMonth = cycle.cycleDay;
   const daysInMonth = cycle.totalDaysInCycle;
   const daysRemaining = cycle.daysRemaining;
 
-  // Take-home salary & fixed bills
-  const takeHomeSalary = profile.monthlySalary || 75000;
-  const fixedBills = profile.fixedEssentials || 32000;
-  const maxSpendableBudget = Math.max(0, takeHomeSalary - fixedBills); // ₹43,000
-
-  // Multi-Bank & Card balances
-  const totalLinkedBankCash = profile.totalLinkedBankCash ?? 48500;
-  const upcomingCardDues = profile.creditCardDues ?? 17908;
-
-  // Ring-Fenced Event Shield (Auto-Pre-Lock):
-  // Sum of all active (unpaid) pre-locked personal calendar events (excluding autopay which is in card dues)
-  const ringFencedEventsAmount = (profile.calendarEvents || [])
-    .filter((e) => e.isPreLocked && !e.isPaid && e.category !== "autopay")
-    .reduce((sum, e) => sum + (e.budget || 0), 0);
-
-  // 3. Derive totalSafePool and spentThisMonth Automatically:
-  // NET SAFE CASH POOL (Total Linked Bank Cash − Upcoming Card Dues − Ring-Fenced Calendar Events)
-  const totalSafePool = Math.max(0, totalLinkedBankCash - upcomingCardDues - ringFencedEventsAmount);
+  const pool = computeSafePoolFromState(profile, transactions);
+  const takeHomeSalary = pool.income;
+  const fixedBills = pool.fixedBills;
+  const totalSafePool = pool.safePool;
   const remainingMonthlyPool = totalSafePool;
-  const spentThisMonth = Math.min(maxSpendableBudget, Math.max(0, maxSpendableBudget - totalSafePool));
-  const discretionarySpentSoFar = spentThisMonth;
-  const discretionaryPool = maxSpendableBudget;
+  const discretionarySpentSoFar = pool.spent;
+  const discretionaryPool = pool.maxSpendableBudget;
   const totalSpentSoFar = fixedBills + discretionarySpentSoFar;
+  const upcomingCardDues = pool.upcomingCardDues;
 
   // Discretionary transactions
   const discretionaryTxs = transactions.filter(
     (tx) => tx.category !== "Rent & Fixed Utilities" && tx.category !== "Investments & SIPs"
   );
 
-  // Safe daily discretionary spending headroom = remaining pool / days remaining
+  // Safe daily discretionary spending headroom = Safe Pool / days remaining
   const safeDailySpend = Math.max(0, Math.floor(remainingMonthlyPool / Math.max(1, daysRemaining)));
 
   // Today's spending:
-  const now = new Date();
-  const todayISO = now.toISOString().split("T")[0];
-  const simulatedDayStr = `2026-11-${String(currentDayOfMonth).padStart(2, "0")}`;
-
+  const todayISO = cycle.todayISO;
   const spentToday = discretionaryTxs
-    .filter((tx) => (isRealDate ? tx.date === todayISO : (tx.date === simulatedDayStr || tx.date === todayISO)))
+    .filter((tx) => tx.date === todayISO)
     .reduce((sum, tx) => sum + tx.amount, 0);
 
   const remainingToday = Math.max(0, safeDailySpend - spentToday);
@@ -180,18 +94,18 @@ export function calculateDailyBudgetAnalysis(
     statusLevel = "red";
     headline = "Extra Spend Exhausted";
     comfortMessage = `Extra Spend (₹${discretionarySpentSoFar.toLocaleString("en-IN")}) has consumed the full ₹${discretionaryPool.toLocaleString("en-IN")} pool. Reduce extra spending until next salary.`;
-  } else if (projectedRunOutDay <= 20) {
-    statusLevel = "red";
-    headline = `Fast Spend Speed: Budget runs out by Day ${projectedRunOutDay}`;
-    comfortMessage = `Spending ₹${burnRatePerDay}/day against a safe pace of ₹${safeDailySpend}/day. Cut back non-essentials to reach next payday comfortably.`;
-  } else if (safeDailySpend < 400 || projectedRunOutDay < 26) {
+  } else if (projectedRunOutDay <= Math.max(currentDayOfMonth + 4, 20) && burnRatePerDay > safeDailySpend) {
+    statusLevel = "amber";
+    headline = `Spend Speed: Above Daily Safe Limit`;
+    comfortMessage = `Spending ₹${burnRatePerDay.toLocaleString("en-IN")}/day against a safe pace of ₹${safeDailySpend.toLocaleString("en-IN")}/day across ${daysRemaining} remaining days.`;
+  } else if (safeDailySpend < 400) {
     statusLevel = "amber";
     headline = `Caution: Days Left tightening`;
-    comfortMessage = `Current safe rate is ₹${safeDailySpend}/day with ${daysRemaining} days left. Keep daily expenses low.`;
+    comfortMessage = `Current safe rate is ₹${safeDailySpend.toLocaleString("en-IN")}/day with ${daysRemaining} days left. Keep daily expenses low.`;
   } else {
     statusLevel = "green";
     headline = `On Track: Budget healthy`;
-    comfortMessage = `You have ₹${safeDailySpend}/day safe to spend across the remaining ${daysRemaining} days until your next salary.`;
+    comfortMessage = `You have ₹${safeDailySpend.toLocaleString("en-IN")}/day safe to spend across the remaining ${daysRemaining} days until your next salary.`;
   }
 
   // Silent Risk Guard: Dynamic 20% of Take-Home Salary threshold
@@ -226,6 +140,8 @@ export function calculateDailyBudgetAnalysis(
     totalLinkedBankCash: profile.totalLinkedBankCash ?? 48500,
     cardBillRatio,
     cardBillPercent,
+    ringFencedEventsAmount: pool.ringFencedEvents,
+    cardBillsAccountingNote: pool.cardBillsAccountingNote,
   };
 }
 
@@ -324,9 +240,11 @@ export function getStoredProfile(): FinancialMemoryProfile {
         parsed.goals = INITIAL_GOAL_JARS;
       }
 
-      // Ensure calendarEvents array is valid
+      // Ensure calendarEvents array is valid & never leaves stale past demo events
       if (!Array.isArray(parsed.calendarEvents)) {
         parsed.calendarEvents = INITIAL_CALENDAR_EVENTS;
+      } else {
+        parsed.calendarEvents = sanitizeCalendarEventsRelativeToToday(parsed.calendarEvents);
       }
 
       // Deduplicate impulse decisions on load & clean up duplicates

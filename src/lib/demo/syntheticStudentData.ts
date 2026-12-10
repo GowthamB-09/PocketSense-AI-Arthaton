@@ -1,38 +1,24 @@
 import { FinancialMemoryProfile, GoalJar, SpendingTrap, Transaction, CalendarEvent } from "@/types";
+import {
+  buildRelativeDemoCalendarEvents,
+  calculateDaysToPayday,
+  formatLocalDateISO,
+} from "@/lib/finance/safePool";
 
-export const INITIAL_CALENDAR_EVENTS: CalendarEvent[] = [
-  {
-    id: "evt_icici_autopay",
-    title: "ICICI Card AutoPay Due",
-    date: "2026-11-24",
-    budget: 9800,
-    category: "autopay",
-    isPreLocked: false,
-    isPaid: false,
-    notes: "Auto-debit from ICICI Salary A/c",
-  },
-  {
-    id: "evt_aarav_bday",
-    title: "Aarav's Birthday Gift",
-    date: "2026-11-26",
-    budget: 2500,
-    category: "birthday",
-    isPreLocked: true, // Ring-Fenced Event Shield (Auto-Pre-Lock ON)
-    isPaid: false,
-    notes: "Friend's birthday gift & dinner celebration",
-    collisionWarning: "Heads up: HDFC Card AutoPay bill is due 1 day after this event—keep reserved.",
-  },
-  {
-    id: "evt_hdfc_autopay",
-    title: "HDFC Card AutoPay Due",
-    date: "2026-11-27",
-    budget: 8108,
-    category: "autopay",
-    isPreLocked: false,
-    isPaid: false,
-    notes: "Auto-debit from HDFC Primary A/c",
-  },
-];
+function relativePastCycleDate(daysAgo: number): string {
+  const now = new Date();
+  const target = new Date(now.getFullYear(), now.getMonth(), Math.max(1, now.getDate() - daysAgo));
+  return formatLocalDateISO(target);
+}
+
+function relativeFutureShortDate(daysAhead: number): string {
+  const now = new Date();
+  const target = new Date(now.getFullYear(), now.getMonth(), now.getDate() + daysAhead);
+  const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  return `${String(target.getDate()).padStart(2, "0")}-${months[target.getMonth()]}-${target.getFullYear()}`;
+}
+
+export const INITIAL_CALENDAR_EVENTS: CalendarEvent[] = buildRelativeDemoCalendarEvents();
 
 export const INITIAL_GOAL_JARS: GoalJar[] = [
   {
@@ -120,7 +106,7 @@ export const INITIAL_SPENDING_TRAPS: SpendingTrap[] = [
 export const SYNTHETIC_TRANSACTIONS: Transaction[] = [
   {
     id: "tx_01",
-    date: "2026-11-01",
+    date: relativePastCycleDate(9),
     time: "08:30",
     amount: 20000,
     merchant: "Apartment Rent Transfer",
@@ -133,7 +119,7 @@ export const SYNTHETIC_TRANSACTIONS: Transaction[] = [
   },
   {
     id: "tx_02",
-    date: "2026-11-01",
+    date: relativePastCycleDate(9),
     time: "10:00",
     amount: 8000,
     merchant: "Nifty 50 Index Mutual Fund SIP",
@@ -146,7 +132,7 @@ export const SYNTHETIC_TRANSACTIONS: Transaction[] = [
   },
   {
     id: "tx_03",
-    date: "2026-11-02",
+    date: relativePastCycleDate(8),
     time: "09:15",
     amount: 420,
     merchant: "Blue Tokai Coffee Roasters",
@@ -160,7 +146,7 @@ export const SYNTHETIC_TRANSACTIONS: Transaction[] = [
   },
   {
     id: "tx_04",
-    date: "2026-11-03",
+    date: relativePastCycleDate(7),
     time: "20:30",
     amount: 680,
     merchant: "Zepto 10-Min Gourmet Munchies",
@@ -173,7 +159,7 @@ export const SYNTHETIC_TRANSACTIONS: Transaction[] = [
   },
   {
     id: "tx_05",
-    date: "2026-11-04",
+    date: relativePastCycleDate(6),
     time: "09:45",
     amount: 450,
     merchant: "Uber Premier to Tech Park",
@@ -185,7 +171,7 @@ export const SYNTHETIC_TRANSACTIONS: Transaction[] = [
   },
   {
     id: "tx_06",
-    date: "2026-11-05",
+    date: relativePastCycleDate(5),
     time: "00:05",
     amount: 1199,
     merchant: "Cult.fit Elite Gym Membership",
@@ -197,7 +183,7 @@ export const SYNTHETIC_TRANSACTIONS: Transaction[] = [
   },
   {
     id: "tx_07",
-    date: "2026-11-06",
+    date: relativePastCycleDate(4),
     time: "21:30",
     amount: 3450,
     merchant: "Toit Microbrewery - Friday Team Split",
@@ -211,7 +197,7 @@ export const SYNTHETIC_TRANSACTIONS: Transaction[] = [
   },
   {
     id: "tx_08",
-    date: "2026-11-07",
+    date: relativePastCycleDate(4),
     time: "14:00",
     amount: 4000,
     merchant: "Monthly Cook & Maid Salary",
@@ -223,7 +209,7 @@ export const SYNTHETIC_TRANSACTIONS: Transaction[] = [
   },
   {
     id: "tx_09",
-    date: "2026-11-08",
+    date: relativePastCycleDate(3),
     time: "17:15",
     amount: 2990,
     merchant: "Zara Autumn Weekend Cart",
@@ -237,7 +223,7 @@ export const SYNTHETIC_TRANSACTIONS: Transaction[] = [
   },
   {
     id: "tx_10",
-    date: "2026-11-09",
+    date: relativePastCycleDate(2),
     time: "09:00",
     amount: 380,
     merchant: "Third Wave Coffee - Cold Brew",
@@ -250,7 +236,7 @@ export const SYNTHETIC_TRANSACTIONS: Transaction[] = [
   },
   {
     id: "tx_11",
-    date: "2026-11-10",
+    date: relativePastCycleDate(2),
     time: "01:10",
     amount: 499,
     merchant: "Apple One Family Bundle",
@@ -262,7 +248,7 @@ export const SYNTHETIC_TRANSACTIONS: Transaction[] = [
   },
   {
     id: "tx_12",
-    date: "2026-11-11",
+    date: relativePastCycleDate(1),
     time: "20:45",
     amount: 850,
     merchant: "Swiggy Gourmet Sushi Bowl",
@@ -275,7 +261,7 @@ export const SYNTHETIC_TRANSACTIONS: Transaction[] = [
   },
   {
     id: "tx_13",
-    date: "2026-11-12",
+    date: relativePastCycleDate(1),
     time: "11:30",
     amount: 620,
     merchant: "Nature's Basket Organic Groceries",
@@ -287,7 +273,7 @@ export const SYNTHETIC_TRANSACTIONS: Transaction[] = [
   },
   {
     id: "tx_14",
-    date: "2026-11-13",
+    date: relativePastCycleDate(0),
     time: "19:00",
     amount: 450,
     merchant: "Uber Ride Home in Peak Traffic",
@@ -299,7 +285,7 @@ export const SYNTHETIC_TRANSACTIONS: Transaction[] = [
   },
   {
     id: "tx_15",
-    date: "2026-11-14",
+    date: relativePastCycleDate(0),
     time: "14:15",
     amount: 420,
     merchant: "Blue Tokai Flat White & Cookie",
@@ -318,8 +304,9 @@ export const SYNTHETIC_DEMO_PROFILE: FinancialMemoryProfile = {
   monthlySalary: 75000,
   fixedEssentials: 32000, // Rent 20k + SIP 8k + Cook/Maid 4k
   salaryCreditDay: 1,
-  daysInMonth: 30,
-  currentDayOfMonth: 14,
+  daysInMonth: calculateDaysToPayday(1).totalDaysInCycle,
+  currentDayOfMonth: calculateDaysToPayday(1).cycleDay,
+  useRealCalendarDate: true,
   disciplineStreak: 5,
   totalSavedToJars: 27100,
   isAutoPayPaused: true,
@@ -439,7 +426,7 @@ export const INITIAL_MONEY_BRAIN_DATA = {
       last4: "8810",
       totalDue: 16200,
       minDue: 1600,
-      dueDate: "22-Nov-2026",
+      dueDate: relativeFutureShortDate(4),
       daysUntilDue: 4,
       color: "#E11D48",
     },
@@ -450,7 +437,7 @@ export const INITIAL_MONEY_BRAIN_DATA = {
       last4: "3321",
       totalDue: 12800,
       minDue: 1280,
-      dueDate: "26-Nov-2026",
+      dueDate: relativeFutureShortDate(7),
       daysUntilDue: 8,
       color: "#E11D48",
     },

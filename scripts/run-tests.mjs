@@ -41,6 +41,13 @@ require.extensions[".ts"] = function (module, filename) {
   return module._compile(outputText, filename);
 };
 
-// Execute the TypeScript test file with Node's built-in node:test runner
-const testFile = path.join(projectRoot, "tests", "payGuardAgent.test.ts");
-require(testFile);
+// Execute all *.test.ts files in ./tests using Node's built-in node:test runner
+const testsDir = path.join(projectRoot, "tests");
+const testFiles = fs
+  .readdirSync(testsDir)
+  .filter((name) => name.endsWith(".test.ts"))
+  .sort();
+
+for (const fileName of testFiles) {
+  require(path.join(testsDir, fileName));
+}

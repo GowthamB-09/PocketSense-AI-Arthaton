@@ -45,8 +45,8 @@ export const AiMoneyCoachCard: React.FC<AiMoneyCoachCardProps> = ({
   const [isThinking, setIsThinking] = useState(false);
   const [showSimpler, setShowSimpler] = useState(false);
 
-  const safePool = analysis.remainingMonthlyPool > 0 ? analysis.remainingMonthlyPool : 30592;
-  const daysLeft = analysis.daysRemaining || 17;
+  const safePool = analysis.remainingMonthlyPool;
+  const daysLeft = analysis.daysRemaining;
   const primaryGoal = profile.goals && profile.goals.length > 0
     ? profile.goals[0]
     : { title: "New iPhone", currentAmount: 42000, targetAmount: 80000 };

@@ -37,17 +37,16 @@ export const DailySafeCard: React.FC<DailySafeCardProps> = ({
     currentDayOfMonth,
     daysInMonth,
     projectedRunOutDay,
+    ringFencedEventsAmount,
   } = analysis;
 
-  // Breakdown across multi-bank and cards
+  // Single Safe Pool formula: income − fixed bills − spent − ring-fenced events
   const estimatedBankCash = profile.totalLinkedBankCash ?? 48500;
   const estimatedCardBills = profile.creditCardDues ?? 17908;
-
-  // Total Safe-to-Spend Pool Until Payday automatically derived
-  const totalSafePool = Math.max(0, estimatedBankCash - estimatedCardBills);
+  const totalSafePool = remainingMonthlyPool;
   const safePoolAmount = totalSafePool;
 
-  const daysToPayday = daysRemaining || 17;
+  const daysToPayday = daysRemaining;
 
   // Dynamic Spend Speed calculation
   const estimatedDayToLast = projectedRunOutDay || 30;
@@ -169,7 +168,7 @@ export const DailySafeCard: React.FC<DailySafeCardProps> = ({
               {estimatedCardBills > 0 ? `-${formatINR(estimatedCardBills)}` : formatINR(0)}
             </span>
             <span className="text-[10px] text-slate-400 block mt-0.5">
-              {estimatedCardBills > 0 ? "ICICI + HDFC Bills →" : "All Bills Cleared ✓"}
+              {estimatedCardBills > 0 ? "In Fixed/Spent (No 2x count) →" : "All Bills Cleared ✓"}
             </span>
           </div>
 
@@ -191,7 +190,7 @@ export const DailySafeCard: React.FC<DailySafeCardProps> = ({
       {/* Footer Details */}
       <div className="pt-4 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-slate-500">
         <div className="font-mono text-[11px] truncate">
-          Salary: <strong className="text-slate-800">{formatINR(profile.monthlySalary)}</strong> • Fixed Bills &amp; SIPs: <strong className="text-slate-800">{formatINR(profile.fixedEssentials)}</strong>
+          Salary: <strong className="text-slate-800">{formatINR(profile.monthlySalary)}</strong> • Fixed: <strong className="text-slate-800">{formatINR(profile.fixedEssentials)}</strong> • Spent: <strong className="text-slate-800">{formatINR(discretionarySpentSoFar)}</strong> • Events: <strong className="text-slate-800">{formatINR(ringFencedEventsAmount ?? 0)}</strong>
         </div>
 
         <button

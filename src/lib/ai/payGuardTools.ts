@@ -6,28 +6,36 @@ import {
   SYNTHETIC_TRANSACTIONS,
 } from "@/lib/demo/syntheticStudentData";
 import { CoachAnswer, translateFinanceJargon } from "@/lib/ai/coachResponses";
-import { classifyPayGuardIntent } from "@/lib/ai/payGuardIntent";
+import { classifyIntent, PayGuardIntent } from "@/lib/ai/classifyIntent";
+import {
+  GIFT_CAP_SAFE_POOL_CAUTION_PERCENT,
+  LEND_SAFE_POOL_WARN_PERCENT,
+  classifyPurchaseVerdict,
+  enforceRules,
+} from "@/lib/ai/enforceRules";
+import {
+  StateValidationInput,
+  StateValidationResult,
+  calculateDaysToPayday,
+  computeSafePoolFromState,
+  validateState,
+} from "@/lib/finance/safePool";
+import {
+  AgentToolTraceItem,
+  NumberMismatch,
+  NumberVerificationResult,
+  extractToolGroundedNumbers,
+  verifyReplyNumbersAgainstTools,
+} from "@/lib/ai/verifyNumbers";
 
-export interface AgentToolTraceItem {
-  toolName: string;
-  args: Record<string, unknown>;
-  result: unknown;
-}
-
-export interface NumberMismatch {
-  rawText: string;
-  value: number;
-  kind: "currency" | "percentage" | "number";
-  reason: string;
-}
-
-export interface NumberVerificationResult {
-  isVerified: boolean;
-  checkedCount: number;
-  matchedNumbers: number[];
-  mismatches: NumberMismatch[];
-  toolGroundedNumbers: number[];
-}
+export type {
+  AgentToolTraceItem,
+  NumberMismatch,
+  NumberVerificationResult,
+  StateValidationInput,
+  StateValidationResult,
+};
+export { extractToolGroundedNumbers, verifyReplyNumbersAgainstTools, validateState };
 
 export interface SafePoolResult {
   monthlySalary: number;
@@ -43,6 +51,8 @@ export interface SafePoolResult {
   netSafePoolPercentOfSalary: number;
   daysLeftInCycle: number;
   dailySafeSpend: number;
+  cycleDay: number;
+  cardBillsAccountingNote: string;
   primaryGoal: {
     id: string;
     title: string;
@@ -137,6 +147,8 @@ export interface PurchaseCheckResult {
   categorySpentSoFar: number;
   skipSwapFlow: boolean;
   swapSkipThreshold: number;
+  isAffordable?: boolean;
+  shortfallAmount?: number;
   recommendedIndianAlternative: {
     title: string;
     estimatedCost: number;
@@ -175,31 +187,67 @@ export interface SkipDiningResult {
   dataSource: "sample_synthetic_transactions";
 }
 
+export interface GiftBudgetCheckResult {
+  capAmount: number;
+  category: string;
+  counterparty: string | null;
+  netSafePoolBefore: number;
+  netSafePoolAfterCap: number;
+  dailySafeAfterCap: number;
+  ringFencedEventsAmount: number;
+  upcomingCardDues: number;
+  daysLeftInCycle: number;
+  percentOfSafePool: number;
+  cautionThresholdPercent: number;
+  isAffordable: boolean;
+  shortfallAmount: number;
+  verdict: "APPROVED" | "CAUTION" | "BLOCKED";
+  dataSource: "sample_synthetic_profile";
+}
+
+export interface LendTransferCheckResult {
+  amount: number;
+  counterparty: string | null;
+  netSafePoolBefore: number;
+  netSafePoolAfter: number;
+  dailySafeAfterLend: number;
+  percentOfSafePool: number;
+  thresholdPercent: number;
+  thresholdAmount: number;
+  ringFencedEventsAmount: number;
+  upcomingCardDues: number;
+  daysLeftInCycle: number;
+  isAffordable: boolean;
+  shortfallAmount: number;
+  riskTier: "ALLOW_WITH_CAUTION" | "HIGH_RISK_WARNING" | "BLOCKED_EXCEEDS_SAFE_POOL";
+  verdict: "CAUTION" | "BLOCKED";
+  dataSource: "sample_synthetic_profile";
+}
+
 /**
  * Sample-data tool: computes all Safe Pool, salary breakdown, daily limit,
  * and Goal Jar totals/percentages deterministically in code.
  */
 export function get_safe_pool(): SafePoolResult {
   const profile = SYNTHETIC_DEMO_PROFILE;
-  const monthlySalary = profile.monthlySalary || 75000;
-  const fixedBillsAndSips = profile.fixedEssentials || 32000;
+  const cycle = calculateDaysToPayday(profile.salaryCreditDay || 1);
+  const pool = computeSafePoolFromState(profile, SYNTHETIC_TRANSACTIONS);
+
+  const monthlySalary = pool.income;
+  const fixedBillsAndSips = pool.fixedBills;
   const totalLinkedBankCash = profile.totalLinkedBankCash ?? 48500;
-  const upcomingCardDues = profile.creditCardDues ?? 17908;
-
-  const ringFencedEventsAmount = INITIAL_CALENDAR_EVENTS
-    .filter((evt) => evt.isPreLocked && !evt.isPaid && evt.category !== "autopay")
-    .reduce((sum, evt) => sum + (evt.budget || 0), 0);
-
-  const netSafePool = Math.max(0, totalLinkedBankCash - upcomingCardDues - ringFencedEventsAmount);
-  const maxSpendableBudget = Math.max(0, monthlySalary - fixedBillsAndSips);
-  const spentThisMonth = Math.min(maxSpendableBudget, Math.max(0, maxSpendableBudget - netSafePool));
+  const upcomingCardDues = pool.upcomingCardDues;
+  const ringFencedEventsAmount = pool.ringFencedEvents;
+  const netSafePool = pool.safePool;
+  const maxSpendableBudget = pool.maxSpendableBudget;
+  const spentThisMonth = pool.spent;
 
   const fixedBillsPercentOfSalary = Math.round((fixedBillsAndSips / Math.max(1, monthlySalary)) * 100);
   const spentThisMonthPercentOfSalary = Math.round((spentThisMonth / Math.max(1, monthlySalary)) * 100);
   const netSafePoolPercentOfSalary = Math.round((netSafePool / Math.max(1, monthlySalary)) * 100);
 
-  const daysLeftInCycle = Math.max(1, profile.daysInMonth - profile.currentDayOfMonth + 1);
-  const dailySafeSpend = Math.floor(netSafePool / daysLeftInCycle);
+  const daysLeftInCycle = cycle.daysRemaining;
+  const dailySafeSpend = Math.floor(netSafePool / Math.max(1, daysLeftInCycle));
 
   const goal = profile.goals[0] || {
     id: "goal_iphone",
@@ -222,6 +270,8 @@ export function get_safe_pool(): SafePoolResult {
     netSafePoolPercentOfSalary,
     daysLeftInCycle,
     dailySafeSpend,
+    cycleDay: cycle.cycleDay,
+    cardBillsAccountingNote: pool.cardBillsAccountingNote,
     primaryGoal: {
       id: goal.id,
       title: goal.title,
@@ -498,7 +548,7 @@ export function calculate_skip_eating_out_savings(days: number): SkipDiningResul
 
   const diningCategory = spend.categories.find((c) => c.category === "Dining & Social");
   const diningSpendSoFar = diningCategory?.totalSpent || 5520;
-  const elapsedDays = Math.max(1, SYNTHETIC_DEMO_PROFILE.currentDayOfMonth || 14);
+  const elapsedDays = Math.max(1, pool.cycleDay);
   const dailyDiningAverage = Math.round(diningSpendSoFar / elapsedDays);
   const estimatedSavings = dailyDiningAverage * safeDays;
   const safePoolAfter = pool.netSafePool + estimatedSavings;
@@ -551,14 +601,11 @@ export function check_purchase(amount: number, category: string): PurchaseCheckR
       cleanCategory.toLowerCase().includes(c.category.toLowerCase().split(" ")[0])
   );
 
-  let verdict: "APPROVED" | "CAUTION" | "BLOCKED" = "APPROVED";
-  if (safeAmount > safePool.netSafePool || safeAmount > safePool.netSafePool * 0.45) {
-    verdict = "BLOCKED";
-  } else if (safeAmount >= 100 && (safeAmount > 800 || bills.silentRiskGuardActive)) {
-    verdict = safeAmount <= 500 ? "APPROVED" : "CAUTION";
-  }
+  const isAffordable = safeAmount <= safePool.netSafePool;
+  const shortfallAmount = isAffordable ? 0 : safeAmount - safePool.netSafePool;
+  const verdict = classifyPurchaseVerdict(safeAmount, safePool.netSafePool);
 
-  const skipSwapFlow = safeAmount < 100;
+  const skipSwapFlow = safeAmount < 100 || !isAffordable;
   const recommendedIndianAlternative = skipSwapFlow
     ? null
     : getIndianMarketSwap(
@@ -568,8 +615,10 @@ export function check_purchase(amount: number, category: string): PurchaseCheckR
         safePool.daysLeftInCycle
       );
 
-  let reasoning = `Spending ₹${safeAmount.toLocaleString("en-IN")} on ${cleanCategory} leaves ₹${netSafePoolAfter.toLocaleString("en-IN")} in your Net Safe Pool across ${safePool.daysLeftInCycle} days (after reserving ₹${bills.totalUpcomingBills.toLocaleString("en-IN")} for card bills and ₹${events.totalRingFencedAmount.toLocaleString("en-IN")} for ${events.events[0]?.title || "ring-fenced events"}).`;
-  if (catSpend) {
+  let reasoning = !isAffordable
+    ? `₹${safeAmount.toLocaleString("en-IN")} is not affordable — it exceeds your Net Safe Pool (₹${safePool.netSafePool.toLocaleString("en-IN")}) by ₹${shortfallAmount.toLocaleString("en-IN")}.`
+    : `Spending ₹${safeAmount.toLocaleString("en-IN")} on ${cleanCategory} leaves ₹${netSafePoolAfter.toLocaleString("en-IN")} in your Net Safe Pool across ${safePool.daysLeftInCycle} days (after reserving ₹${bills.totalUpcomingBills.toLocaleString("en-IN")} for card bills and ₹${events.totalRingFencedAmount.toLocaleString("en-IN")} for ${events.events[0]?.title || "ring-fenced events"}).`;
+  if (catSpend && isAffordable) {
     reasoning += ` You have already spent ₹${catSpend.totalSpent.toLocaleString("en-IN")} in ${catSpend.category} this month.`;
   }
 
@@ -597,139 +646,108 @@ export function check_purchase(amount: number, category: string): PurchaseCheckR
     categorySpentSoFar: catSpend?.totalSpent ?? 0,
     skipSwapFlow,
     swapSkipThreshold: 100,
+    isAffordable,
+    shortfallAmount,
     recommendedIndianAlternative,
     reasoning,
   };
 }
 
 /**
- * Recursively collects all numeric values returned inside tool results (plus ISO date parts).
- * Deliberately ignores tool arguments so hallucinated inputs are never treated as verified facts.
+ * Sample-data tool: checks a gift budget CAP ("up to ₹X" for category Gifts)
+ * against Safe Pool and existing ring-fenced event money.
  */
-export function extractToolGroundedNumbers(toolCalls: AgentToolTraceItem[]): number[] {
-  const numbers = new Set<number>();
+export function check_gift_budget(
+  capAmount: number,
+  counterparty?: string | null,
+  category = "Gifts"
+): GiftBudgetCheckResult {
+  const safeCap = Number.isFinite(capAmount) && capAmount > 0 ? Math.round(capAmount) : 0;
+  const safePool = get_safe_pool();
+  const events = get_ring_fenced_events();
 
-  const walk = (value: unknown) => {
-    if (typeof value === "number" && Number.isFinite(value)) {
-      numbers.add(value);
-      numbers.add(Math.round(value));
-      return;
-    }
-    if (typeof value === "string") {
-      // Extract calendar date parts (e.g. 2026-11-24 -> 2026, 11, 24)
-      const dateMatch = value.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-      if (dateMatch) {
-        numbers.add(parseInt(dateMatch[1], 10));
-        numbers.add(parseInt(dateMatch[2], 10));
-        numbers.add(parseInt(dateMatch[3], 10));
-      }
-      return;
-    }
-    if (Array.isArray(value)) {
-      value.forEach(walk);
-      return;
-    }
-    if (value && typeof value === "object") {
-      Object.values(value).forEach(walk);
-    }
-  };
+  const isAffordable = safeCap <= safePool.netSafePool;
+  const shortfallAmount = isAffordable ? 0 : safeCap - safePool.netSafePool;
+  const netSafePoolAfterCap = Math.max(0, safePool.netSafePool - safeCap);
+  const dailySafeAfterCap = Math.floor(netSafePoolAfterCap / safePool.daysLeftInCycle);
+  const percentOfSafePool =
+    safePool.netSafePool > 0 ? Math.round((safeCap / safePool.netSafePool) * 100) : 100;
 
-  for (const tc of toolCalls || []) {
-    walk(tc.result);
-  }
-
-  return Array.from(numbers).sort((a, b) => a - b);
-}
-
-/**
- * Compares EVERY currency amount, percentage, and standalone number in the AI's reply
- * against the numbers returned by the tool outputs and flags any mismatch.
- */
-export function verifyReplyNumbersAgainstTools(
-  replyText: string,
-  toolCalls: AgentToolTraceItem[]
-): NumberVerificationResult {
-  const toolGroundedNumbers = extractToolGroundedNumbers(toolCalls);
-  const groundedSet = new Set<number>(toolGroundedNumbers);
-
-  if (!replyText || !replyText.trim()) {
-    return {
-      isVerified: true,
-      checkedCount: 0,
-      matchedNumbers: [],
-      mismatches: [],
-      toolGroundedNumbers,
-    };
-  }
-
-  // Strip ordered markdown list prefixes (e.g. "1. ", "2. ") at line starts so structural list numbers aren't flagged
-  const cleanedText = replyText.replace(/(^|\n)\s*\d+\.\s+/g, "$1");
-
-  const occupiedRanges: Array<[number, number]> = [];
-  const isOverlapping = (start: number, end: number) =>
-    occupiedRanges.some(([s, e]) => start < e && end > s);
-
-  const matchedNumbers: number[] = [];
-  const mismatches: NumberMismatch[] = [];
-  let checkedCount = 0;
-
-  const checkToken = (rawText: string, val: number, kind: NumberMismatch["kind"]) => {
-    if (!Number.isFinite(val)) return;
-    checkedCount += 1;
-    if (groundedSet.has(val) || groundedSet.has(Math.round(val))) {
-      matchedNumbers.push(val);
-    } else {
-      mismatches.push({
-        rawText: rawText.trim(),
-        value: val,
-        kind,
-        reason: `Number "${rawText.trim()}" (${val}) in AI reply does not match any tool output.`,
-      });
-    }
-  };
-
-  // 1. Currency tokens: ₹28,092 | Rs. 1,350 | INR 17908 | ₹42k
-  const currencyRegex = /(?:₹|Rs\.?|INR)\s*([\d,]+(?:\.\d+)?)\s*(k\b)?/gi;
-  for (const match of cleanedText.matchAll(currencyRegex)) {
-    const start = match.index ?? 0;
-    const end = start + match[0].length;
-    occupiedRanges.push([start, end]);
-
-    const numericPart = parseFloat(match[1].replace(/,/g, ""));
-    const multiplier = match[2] ? 1000 : 1;
-    checkToken(match[0], numericPart * multiplier, "currency");
-  }
-
-  // 2. Percentage tokens: 24% | 20% | 53%
-  const percentRegex = /([\d,]+(?:\.\d+)?)\s*%/g;
-  for (const match of cleanedText.matchAll(percentRegex)) {
-    const start = match.index ?? 0;
-    const end = start + match[0].length;
-    if (isOverlapping(start, end)) continue;
-    occupiedRanges.push([start, end]);
-
-    const numericPart = parseFloat(match[1].replace(/,/g, ""));
-    checkToken(match[0], numericPart, "percentage");
-  }
-
-  // 3. Remaining standalone numbers: days, amounts without symbol, counts, etc.
-  const numberRegex = /\b\d[\d,]*(?:\.\d+)?\b/g;
-  for (const match of cleanedText.matchAll(numberRegex)) {
-    const start = match.index ?? 0;
-    const end = start + match[0].length;
-    if (isOverlapping(start, end)) continue;
-    occupiedRanges.push([start, end]);
-
-    const numericPart = parseFloat(match[0].replace(/,/g, ""));
-    checkToken(match[0], numericPart, "number");
+  let verdict: "APPROVED" | "CAUTION" | "BLOCKED" = "APPROVED";
+  if (!isAffordable) {
+    verdict = "BLOCKED";
+  } else if (percentOfSafePool > GIFT_CAP_SAFE_POOL_CAUTION_PERCENT) {
+    verdict = "CAUTION";
   }
 
   return {
-    isVerified: mismatches.length === 0,
-    checkedCount,
-    matchedNumbers,
-    mismatches,
-    toolGroundedNumbers,
+    capAmount: safeCap,
+    category: category || "Gifts",
+    counterparty: counterparty || null,
+    netSafePoolBefore: safePool.netSafePool,
+    netSafePoolAfterCap,
+    dailySafeAfterCap,
+    ringFencedEventsAmount: events.totalRingFencedAmount,
+    upcomingCardDues: safePool.upcomingCardDues,
+    daysLeftInCycle: safePool.daysLeftInCycle,
+    percentOfSafePool,
+    cautionThresholdPercent: GIFT_CAP_SAFE_POOL_CAUTION_PERCENT,
+    isAffordable,
+    shortfallAmount,
+    verdict,
+    dataSource: "sample_synthetic_profile",
+  };
+}
+
+/**
+ * Sample-data tool: evaluates lending or transferring cash as money that may not return.
+ * Allow with caution if < 20% of Safe Pool, warn above 20%, block above Safe Pool.
+ */
+export function check_lend_or_transfer(
+  amount: number,
+  counterparty?: string | null
+): LendTransferCheckResult {
+  const safeAmount = Number.isFinite(amount) && amount > 0 ? Math.round(amount) : 0;
+  const safePool = get_safe_pool();
+
+  const thresholdAmount = Math.floor(safePool.netSafePool * (LEND_SAFE_POOL_WARN_PERCENT / 100));
+  const exactShare = safePool.netSafePool > 0 ? safeAmount / safePool.netSafePool : 1;
+  const percentOfSafePool = Math.round(exactShare * 100);
+  const isAffordable = safeAmount <= safePool.netSafePool;
+  const shortfallAmount = isAffordable ? 0 : safeAmount - safePool.netSafePool;
+  const netSafePoolAfter = Math.max(0, safePool.netSafePool - safeAmount);
+  const dailySafeAfterLend = Math.floor(netSafePoolAfter / safePool.daysLeftInCycle);
+
+  let riskTier: LendTransferCheckResult["riskTier"];
+  let verdict: "CAUTION" | "BLOCKED";
+  if (!isAffordable) {
+    riskTier = "BLOCKED_EXCEEDS_SAFE_POOL";
+    verdict = "BLOCKED";
+  } else if (exactShare >= LEND_SAFE_POOL_WARN_PERCENT / 100) {
+    riskTier = "HIGH_RISK_WARNING";
+    verdict = "CAUTION";
+  } else {
+    riskTier = "ALLOW_WITH_CAUTION";
+    verdict = "CAUTION";
+  }
+
+  return {
+    amount: safeAmount,
+    counterparty: counterparty || null,
+    netSafePoolBefore: safePool.netSafePool,
+    netSafePoolAfter,
+    dailySafeAfterLend,
+    percentOfSafePool,
+    thresholdPercent: LEND_SAFE_POOL_WARN_PERCENT,
+    thresholdAmount,
+    ringFencedEventsAmount: safePool.ringFencedEventsAmount,
+    upcomingCardDues: safePool.upcomingCardDues,
+    daysLeftInCycle: safePool.daysLeftInCycle,
+    isAffordable,
+    shortfallAmount,
+    riskTier,
+    verdict,
+    dataSource: "sample_synthetic_profile",
   };
 }
 
@@ -790,6 +808,27 @@ export const payGuardTools = {
       days: z.number().describe("Number of days of eating out skipped, e.g. 2"),
     }),
     execute: async ({ days }) => calculate_skip_eating_out_savings(days),
+  }),
+  check_gift_budget: tool({
+    description:
+      "Evaluate a gift budget CAP (up to `capAmount` INR for category Gifts) against Net Safe Pool and existing ring-fenced event money.",
+    parameters: z.object({
+      capAmount: z.number().describe("Maximum gift budget cap in INR, e.g. 5000"),
+      counterparty: z.string().nullable().optional().describe("Gift recipient if mentioned"),
+      category: z.string().optional().describe("Spending category, defaults to Gifts"),
+    }),
+    execute: async ({ capAmount, counterparty, category }) =>
+      check_gift_budget(capAmount, counterparty, category),
+  }),
+  check_lend_or_transfer: tool({
+    description:
+      "Evaluate lending or transferring money (`amount` INR) treated as unrecoverable cash against the 20% Safe Pool warning limit and Safe Pool cap.",
+    parameters: z.object({
+      amount: z.number().describe("Amount to lend or transfer in INR, e.g. 3000"),
+      counterparty: z.string().nullable().optional().describe("Recipient relationship or label"),
+    }),
+    execute: async ({ amount, counterparty }) =>
+      check_lend_or_transfer(amount, counterparty),
   }),
 };
 
@@ -882,28 +921,137 @@ export function parseAgentReplyToCoachAnswer(
 
 /**
  * Deterministic tool-calling fallback agent when no Gemini key is configured or API fails.
- * Invokes the exact same 5 sample-data functions and quotes ONLY pre-calculated tool fields.
+ * Pipeline: validateState -> classifyIntent -> tool calls -> draft reply -> enforceRules (runs LAST).
  */
-export function runOfflinePayGuardAgent(prompt: string): {
-  intent: "purchase_check" | "question";
+export function runOfflinePayGuardAgent(
+  prompt: string,
+  stateValidationOverride?: Partial<StateValidationInput>
+): {
+  intent: PayGuardIntent;
   skipSwapFlow: boolean;
   extractedPrice: number;
   reply: string;
-  verdict: "APPROVED" | "CAUTION" | "BLOCKED";
+  verdict: "APPROVED" | "CAUTION" | "BLOCKED" | "CLARIFY";
   toolCalls: AgentToolTraceItem[];
   advice: CoachAnswer;
   purchaseCheck: PurchaseCheckResult | null;
   verification: NumberVerificationResult;
+  ruleOverrides: string[];
+  stateValidation: StateValidationResult;
 } {
-  const intentResult = classifyPayGuardIntent(prompt);
+  const safePool = get_safe_pool();
+  const stateValidation = validateState({
+    income: safePool.monthlySalary,
+    fixedBills: safePool.fixedBillsAndSips,
+    spent: safePool.spentThisMonth,
+    ringFencedEvents: safePool.ringFencedEventsAmount,
+    safePool: safePool.netSafePool,
+    salaryCreditDay: SYNTHETIC_DEMO_PROFILE.salaryCreditDay || 1,
+    daysToPayday: safePool.daysLeftInCycle,
+    transactions: SYNTHETIC_TRANSACTIONS,
+    calendarEvents: INITIAL_CALENDAR_EVENTS,
+    ...stateValidationOverride,
+  });
+
+  if (!stateValidation.isValid) {
+    const reasonsText = stateValidation.reasons.map((r) => `• ${r}`).join("\n");
+    const reply = `**Data needs attention**\n\n${reasonsText}\n\n👉 **Next Step:** Review your Salary Settings or Calendar events so your Safe Pool data is consistent.`;
+    const invalidAdvice: CoachAnswer = {
+      id: `invalid_${Date.now()}`,
+      question: prompt,
+      category: "general",
+      directAnswer: "Data needs attention",
+      bulletPoints: stateValidation.reasons,
+      actionPill: "Data needs attention",
+      actionTone: "amber",
+      concreteAction:
+        stateValidation.reasons[0] ||
+        "Review your Salary Settings or Calendar events and try again.",
+      simplerOneLiner: `Data needs attention: ${stateValidation.reasons.join(" ")}`,
+    };
+    return {
+      intent: "unclear",
+      skipSwapFlow: true,
+      extractedPrice: 0,
+      reply,
+      verdict: "CLARIFY",
+      toolCalls: [],
+      advice: invalidAdvice,
+      purchaseCheck: null,
+      verification: verifyReplyNumbersAgainstTools(reply, []),
+      ruleOverrides: ["state_validation_failed"],
+      stateValidation,
+    };
+  }
+
+  const intentResult = classifyIntent(prompt);
   const q = prompt.toLowerCase();
   const toolCalls: AgentToolTraceItem[] = [];
 
-  const safePool = get_safe_pool();
+  const guardState = {
+    originalQuery: prompt,
+    extractedAmount: intentResult.extractedPrice,
+    intent: intentResult.intent,
+    netSafePool: safePool.netSafePool,
+    daysLeftInCycle: safePool.daysLeftInCycle,
+    dailySafeSpend: safePool.dailySafeSpend,
+    upcomingCardDues: safePool.upcomingCardDues,
+    ringFencedEventsAmount: safePool.ringFencedEventsAmount,
+    primaryGoalTitle: safePool.primaryGoal.title,
+    category: intentResult.category,
+    counterparty: intentResult.counterparty,
+    discount: intentResult.discount,
+    clarifyingQuestion: intentResult.clarifyingQuestion,
+  };
+
+  // STEP 1: "unclear" intent -> ask ONE clarifying question via enforceRules instead of answering
+  if (intentResult.intent === "unclear") {
+    const placeholderAdvice = parseAgentReplyToCoachAnswer(
+      prompt,
+      intentResult.clarifyingQuestion || "Could you clarify your request?",
+      null,
+      safePool
+    );
+    const enforced = enforceRules(
+      {
+        intent: "unclear",
+        verdict: "CLARIFY",
+        reply: intentResult.clarifyingQuestion || "",
+        advice: placeholderAdvice,
+        purchaseCheck: null,
+        skipSwapFlow: true,
+        toolCalls: [],
+        verification: {
+          isVerified: true,
+          checkedCount: 0,
+          matchedNumbers: [],
+          mismatches: [],
+          toolGroundedNumbers: [],
+        },
+        ruleOverrides: [],
+      },
+      guardState
+    );
+
+    return {
+      intent: enforced.intent,
+      skipSwapFlow: enforced.skipSwapFlow,
+      extractedPrice: intentResult.extractedPrice,
+      reply: enforced.reply,
+      verdict: enforced.verdict,
+      toolCalls: enforced.toolCalls,
+      advice: enforced.advice,
+      purchaseCheck: enforced.purchaseCheck,
+      verification: enforced.verification,
+      ruleOverrides: enforced.ruleOverrides,
+      stateValidation,
+    };
+  }
+
   toolCalls.push({ toolName: "get_safe_pool", args: {}, result: safePool });
 
-  // STEP 1: Question intent ALWAYS routes to Money Coach Q&A (never Smart Swaps or check_purchase)
-  if (intentResult.intent === "question") {
+  // STEP 2: "budget_question" intent ALWAYS routes to Money Coach Q&A (never Smart Swaps or check_purchase)
+  if (intentResult.intent === "budget_question") {
     if (intentResult.questionSubType === "days_spend_allowance" && intentResult.timePeriodDays) {
       const events = get_ring_fenced_events();
       toolCalls.push({ toolName: "get_ring_fenced_events", args: {}, result: events });
@@ -926,18 +1074,33 @@ export function runOfflinePayGuardAgent(prompt: string): {
 
       const reply = `**${headline}**\n\n${bullets.map((b) => `• ${b}`).join("\n")}\n\n👉 **Next Step:** ${nextStep}\n\n💡 **Explain Even Simpler:** ${simpler}`;
       const advice = parseAgentReplyToCoachAnswer(prompt, reply, null, safePool);
-      const verification = verifyReplyNumbersAgainstTools(reply, toolCalls);
+      const enforced = enforceRules(
+        {
+          intent: "budget_question",
+          verdict: "APPROVED",
+          reply,
+          advice,
+          purchaseCheck: null,
+          skipSwapFlow: true,
+          toolCalls,
+          verification: verifyReplyNumbersAgainstTools(reply, toolCalls),
+          ruleOverrides: [],
+        },
+        guardState
+      );
 
       return {
-        intent: "question",
-        skipSwapFlow: true,
+        intent: enforced.intent,
+        skipSwapFlow: enforced.skipSwapFlow,
         extractedPrice: 0,
-        reply,
-        verdict: "APPROVED",
-        toolCalls,
-        advice,
-        purchaseCheck: null,
-        verification,
+        reply: enforced.reply,
+        verdict: enforced.verdict,
+        toolCalls: enforced.toolCalls,
+        advice: enforced.advice,
+        purchaseCheck: enforced.purchaseCheck,
+        verification: enforced.verification,
+        ruleOverrides: enforced.ruleOverrides,
+        stateValidation,
       };
     }
 
@@ -964,45 +1127,62 @@ export function runOfflinePayGuardAgent(prompt: string): {
 
       const reply = `**${headline}**\n\n${bullets.map((b) => `• ${b}`).join("\n")}\n\n👉 **Next Step:** ${nextStep}\n\n💡 **Explain Even Simpler:** ${simpler}`;
       const advice = parseAgentReplyToCoachAnswer(prompt, reply, null, safePool);
-      const verification = verifyReplyNumbersAgainstTools(reply, toolCalls);
+      const enforced = enforceRules(
+        {
+          intent: "budget_question",
+          verdict: "APPROVED",
+          reply,
+          advice,
+          purchaseCheck: null,
+          skipSwapFlow: true,
+          toolCalls,
+          verification: verifyReplyNumbersAgainstTools(reply, toolCalls),
+          ruleOverrides: [],
+        },
+        guardState
+      );
 
       return {
-        intent: "question",
-        skipSwapFlow: true,
+        intent: enforced.intent,
+        skipSwapFlow: enforced.skipSwapFlow,
         extractedPrice: 0,
-        reply,
-        verdict: "APPROVED",
-        toolCalls,
-        advice,
-        purchaseCheck: null,
-        verification,
+        reply: enforced.reply,
+        verdict: enforced.verdict,
+        toolCalls: enforced.toolCalls,
+        advice: enforced.advice,
+        purchaseCheck: enforced.purchaseCheck,
+        verification: enforced.verification,
+        ruleOverrides: enforced.ruleOverrides,
+        stateValidation,
       };
     }
 
-    const needsBills = /bill|card|due|autopay|risk|salary|budget|pool|safe/i.test(q);
+    const needsBills = /bill|card|due|autopay|autosave|pause|paused|risk|salary|budget|pool|safe|paisa|bacha/i.test(q);
     const bills = needsBills ? get_upcoming_bills() : null;
     if (bills) {
       toolCalls.push({ toolName: "get_upcoming_bills", args: {}, result: bills });
     }
 
-    const needsEvents = /event|ring|fence|birthday|calendar|lock|gift|pool/i.test(q);
+    const needsEvents = /event|ring|fence|birthday|calendar|lock|gift|pool|safe/i.test(q);
     const events = needsEvents ? get_ring_fenced_events() : null;
     if (events) {
       toolCalls.push({ toolName: "get_ring_fenced_events", args: {}, result: events });
     }
 
-    const needsCategories = /category|spend|spending|where|history|dining|coffee|shopping|most|highest|breakdown/i.test(q);
+    const needsCategories = /category|categories|where did i|where am i|spending the most|top spend|highest|breakdown|history|dining|coffee|shopping|spent on|kaha kharch/i.test(q);
     const categorySpend = needsCategories ? get_spend_by_category() : null;
     if (categorySpend) {
       toolCalls.push({ toolName: "get_spend_by_category", args: {}, result: categorySpend });
     }
 
     const headline =
-      /bill|card|due/i.test(q) && bills
+      /bill|card|due|autosave|pause|paused/i.test(q) && bills
         ? `Wait—your upcoming card bills total ₹${bills.totalUpcomingBills.toLocaleString("en-IN")} (${bills.percentOfSalary}% of salary).`
+        : /daily safe|safe spend limit|how much is safe|safe after|kitna paisa|kitna kharch/i.test(q)
+        ? `Yes—₹${safePool.netSafePool.toLocaleString("en-IN")} is safely available (₹${safePool.dailySafeSpend.toLocaleString("en-IN")}/day) after bills and ring-fenced events.`
         : /event|ring|fence|birthday|calendar/i.test(q) && events
         ? `Yes—₹${events.totalRingFencedAmount.toLocaleString("en-IN")} is safely ring-fenced for ${events.events[0]?.title || "your upcoming event"}.`
-        : /category|spend|where|dining|shopping/i.test(q) && categorySpend
+        : /category|categories|where|dining|shopping|breakdown|spent on|spending the most/i.test(q) && categorySpend
         ? `Your top extra spend is ${categorySpend.highestDiscretionaryCategory} (₹${categorySpend.highestDiscretionaryAmount.toLocaleString("en-IN")}).`
         : `Yes—you have ₹${safePool.netSafePool.toLocaleString("en-IN")} in your Net Safe Pool (₹${safePool.dailySafeSpend.toLocaleString("en-IN")}/day).`;
 
@@ -1037,22 +1217,131 @@ export function runOfflinePayGuardAgent(prompt: string): {
 
     const reply = `**${headline}**\n\n${bullets.slice(0, 3).map((b) => `• ${b}`).join("\n")}\n\n👉 **Next Step:** ${nextStep}\n\n💡 **Explain Even Simpler:** ${simpler}`;
     const advice = parseAgentReplyToCoachAnswer(prompt, reply, null, safePool);
-    const verification = verifyReplyNumbersAgainstTools(reply, toolCalls);
+    const enforced = enforceRules(
+      {
+        intent: "budget_question",
+        verdict: bills?.silentRiskGuardActive ? "CAUTION" : "APPROVED",
+        reply,
+        advice,
+        purchaseCheck: null,
+        skipSwapFlow: true,
+        toolCalls,
+        verification: verifyReplyNumbersAgainstTools(reply, toolCalls),
+        ruleOverrides: [],
+      },
+      guardState
+    );
 
     return {
-      intent: "question",
-      skipSwapFlow: true,
+      intent: enforced.intent,
+      skipSwapFlow: enforced.skipSwapFlow,
       extractedPrice: 0,
-      reply,
-      verdict: bills?.silentRiskGuardActive ? "CAUTION" : "APPROVED",
-      toolCalls,
-      advice,
-      purchaseCheck: null,
-      verification,
+      reply: enforced.reply,
+      verdict: enforced.verdict,
+      toolCalls: enforced.toolCalls,
+      advice: enforced.advice,
+      purchaseCheck: enforced.purchaseCheck,
+      verification: enforced.verification,
+      ruleOverrides: enforced.ruleOverrides,
+      stateValidation,
     };
   }
 
-  // STEP 2: Purchase check intent
+  // STEP 2.5: "gift_budget" intent -> check cap against Safe Pool & ring-fenced events; rules run LAST
+  if (intentResult.intent === "gift_budget") {
+    const events = get_ring_fenced_events();
+    toolCalls.push({ toolName: "get_ring_fenced_events", args: {}, result: events });
+
+    const giftCheck = check_gift_budget(
+      intentResult.amount,
+      intentResult.counterparty,
+      intentResult.category || "Gifts"
+    );
+    toolCalls.push({
+      toolName: "check_gift_budget",
+      args: {
+        capAmount: intentResult.amount,
+        counterparty: intentResult.counterparty,
+        category: "Gifts",
+      },
+      result: giftCheck,
+    });
+
+    const placeholderAdvice = parseAgentReplyToCoachAnswer(prompt, "", null, safePool);
+    const enforced = enforceRules(
+      {
+        intent: "gift_budget",
+        verdict: giftCheck.verdict,
+        reply: "",
+        advice: placeholderAdvice,
+        purchaseCheck: null,
+        skipSwapFlow: true,
+        toolCalls,
+        verification: verifyReplyNumbersAgainstTools("", toolCalls),
+        ruleOverrides: [],
+      },
+      guardState
+    );
+
+    return {
+      intent: enforced.intent,
+      skipSwapFlow: enforced.skipSwapFlow,
+      extractedPrice: intentResult.amount,
+      reply: enforced.reply,
+      verdict: enforced.verdict,
+      toolCalls: enforced.toolCalls,
+      advice: enforced.advice,
+      purchaseCheck: enforced.purchaseCheck,
+      verification: enforced.verification,
+      ruleOverrides: enforced.ruleOverrides,
+      stateValidation,
+    };
+  }
+
+  // STEP 2.6: "lend_or_transfer" intent -> treat as unrecoverable; 20% caution / warn / block rules run LAST
+  if (intentResult.intent === "lend_or_transfer") {
+    const lendCheck = check_lend_or_transfer(intentResult.amount, intentResult.counterparty);
+    toolCalls.push({
+      toolName: "check_lend_or_transfer",
+      args: {
+        amount: intentResult.amount,
+        counterparty: intentResult.counterparty,
+      },
+      result: lendCheck,
+    });
+
+    const placeholderAdvice = parseAgentReplyToCoachAnswer(prompt, "", null, safePool);
+    const enforced = enforceRules(
+      {
+        intent: "lend_or_transfer",
+        verdict: lendCheck.verdict,
+        reply: "",
+        advice: placeholderAdvice,
+        purchaseCheck: null,
+        skipSwapFlow: true,
+        toolCalls,
+        verification: verifyReplyNumbersAgainstTools("", toolCalls),
+        ruleOverrides: [],
+      },
+      guardState
+    );
+
+    return {
+      intent: enforced.intent,
+      skipSwapFlow: enforced.skipSwapFlow,
+      extractedPrice: intentResult.amount,
+      reply: enforced.reply,
+      verdict: enforced.verdict,
+      toolCalls: enforced.toolCalls,
+      advice: enforced.advice,
+      purchaseCheck: enforced.purchaseCheck,
+      verification: enforced.verification,
+      ruleOverrides: enforced.ruleOverrides,
+      stateValidation,
+    };
+  }
+
+  // STEP 3: "purchase_check" intent
   const bills = get_upcoming_bills();
   toolCalls.push({ toolName: "get_upcoming_bills", args: {}, result: bills });
 
@@ -1063,8 +1352,11 @@ export function runOfflinePayGuardAgent(prompt: string): {
     result: purchaseCheck,
   });
 
-  // Skip swap flow for amounts under ₹100 or when no cheaper swap exists
-  if (purchaseCheck.skipSwapFlow || !purchaseCheck.recommendedIndianAlternative) {
+  let rawVerdict: "APPROVED" | "CAUTION" | "BLOCKED" = purchaseCheck.verdict;
+  let rawSkipSwapFlow = purchaseCheck.skipSwapFlow || !purchaseCheck.recommendedIndianAlternative;
+  let reply = "";
+
+  if (rawSkipSwapFlow) {
     const headline =
       purchaseCheck.verdict === "BLOCKED"
         ? `No—hold off on spending ₹${purchaseCheck.amount.toLocaleString("en-IN")} right now.`
@@ -1074,69 +1366,74 @@ export function runOfflinePayGuardAgent(prompt: string): {
       `Your Net Safe Pool is ₹${safePool.netSafePool.toLocaleString("en-IN")} across ${safePool.daysLeftInCycle} days.`,
       purchaseCheck.skipSwapFlow
         ? `Amounts under ₹100 skip the Smart Swap flow.`
-        : `No cheaper alternative swap is needed for this ₹${purchaseCheck.amount.toLocaleString("en-IN")} spend.`,
+        : `No cheaper alternative swap applies to this ₹${purchaseCheck.amount.toLocaleString("en-IN")} spend.`,
       `Leaves ₹${purchaseCheck.netSafePoolAfter.toLocaleString("en-IN")} safe until payday.`,
     ];
 
     const nextStep = `Go ahead with ₹${purchaseCheck.amount.toLocaleString("en-IN")} and keep ₹${purchaseCheck.netSafePoolAfter.toLocaleString("en-IN")} safe until payday.`;
     const simpler = `Spending ₹${purchaseCheck.amount.toLocaleString("en-IN")} barely touches your ₹${safePool.netSafePool.toLocaleString("en-IN")} Safe Pool—no swap needed.`;
+    reply = `**${headline}**\n\n${bullets.map((b) => `• ${b}`).join("\n")}\n\n👉 **Next Step:** ${nextStep}\n\n💡 **Explain Even Simpler:** ${simpler}`;
+  } else {
+    const swap = purchaseCheck.recommendedIndianAlternative!;
+    const verdictWord =
+      purchaseCheck.verdict === "APPROVED"
+        ? `Yes—₹${purchaseCheck.amount.toLocaleString("en-IN")} fits cleanly in your safe pool.`
+        : purchaseCheck.verdict === "BLOCKED"
+        ? `No—hold off on spending ₹${purchaseCheck.amount.toLocaleString("en-IN")} right now.`
+        : `Wait—do this instead: swap for ${swap.title} (~₹${swap.estimatedCost.toLocaleString("en-IN")}).`;
 
-    const reply = `**${headline}**\n\n${bullets.map((b) => `• ${b}`).join("\n")}\n\n👉 **Next Step:** ${nextStep}\n\n💡 **Explain Even Simpler:** ${simpler}`;
-    const advice = parseAgentReplyToCoachAnswer(prompt, reply, purchaseCheck, safePool);
-    const verification = verifyReplyNumbersAgainstTools(reply, toolCalls);
+    const bullets = [
+      `Your Net Safe Pool has ₹${safePool.netSafePool.toLocaleString("en-IN")} left for ${safePool.daysLeftInCycle} days (₹${safePool.dailySafeSpend.toLocaleString("en-IN")}/day).`,
+      bills.silentRiskGuardActive
+        ? `Card bills are ₹${bills.totalUpcomingBills.toLocaleString("en-IN")} (${bills.percentOfSalary}% of salary), so Goal Jar sweeps are paused.`
+        : `Card bills (₹${safePool.upcomingCardDues.toLocaleString("en-IN")}) and ring-fenced events (₹${safePool.ringFencedEventsAmount.toLocaleString("en-IN")}) are already reserved.`,
+      purchaseCheck.verdict === "APPROVED"
+        ? `Optional budget swap: ${swap.suggestion}`
+        : `Full ₹${purchaseCheck.amount.toLocaleString("en-IN")} delays your ${safePool.primaryGoal.title} jar by ${purchaseCheck.goalDelayDays} days.`,
+    ];
 
-    return {
-      intent: "purchase_check",
-      skipSwapFlow: true,
-      extractedPrice: purchaseCheck.amount,
-      reply,
-      verdict: purchaseCheck.verdict,
-      toolCalls,
-      advice,
-      purchaseCheck,
-      verification,
-    };
+    const nextStep =
+      purchaseCheck.verdict === "APPROVED"
+        ? `Go ahead with ₹${purchaseCheck.amount.toLocaleString("en-IN")} and keep ₹${purchaseCheck.netSafePoolAfter.toLocaleString("en-IN")} safe until payday.`
+        : swap.suggestion;
+
+    const simpler =
+      purchaseCheck.verdict === "APPROVED"
+        ? `You have ₹${safePool.netSafePool.toLocaleString("en-IN")} safe cash left after bills, so this ₹${purchaseCheck.amount.toLocaleString("en-IN")} spend is safe.`
+        : `Spend ₹${swap.estimatedCost.toLocaleString("en-IN")} instead of ₹${purchaseCheck.amount.toLocaleString("en-IN")} so you protect your bills and save ₹${swap.potentialSavings.toLocaleString("en-IN")}.`;
+
+    reply = `**${verdictWord}**\n\n${bullets.map((b) => `• ${b}`).join("\n")}\n\n👉 **Next Step:** ${nextStep}\n\n💡 **Explain Even Simpler:** ${simpler}`;
   }
 
-  const swap = purchaseCheck.recommendedIndianAlternative;
-  const verdictWord =
-    purchaseCheck.verdict === "APPROVED"
-      ? `Yes—₹${purchaseCheck.amount.toLocaleString("en-IN")} fits cleanly in your safe pool.`
-      : purchaseCheck.verdict === "BLOCKED"
-      ? `No—hold off on spending ₹${purchaseCheck.amount.toLocaleString("en-IN")} right now.`
-      : `Wait—do this instead: swap for ${swap.title} (~₹${swap.estimatedCost.toLocaleString("en-IN")}).`;
-
-  const bullets = [
-    `Your Net Safe Pool has ₹${safePool.netSafePool.toLocaleString("en-IN")} left for ${safePool.daysLeftInCycle} days (₹${safePool.dailySafeSpend.toLocaleString("en-IN")}/day).`,
-    bills.silentRiskGuardActive
-      ? `Card bills are ₹${bills.totalUpcomingBills.toLocaleString("en-IN")} (${bills.percentOfSalary}% of salary), so Goal Jar sweeps are paused.`
-      : `Card bills (₹${safePool.upcomingCardDues.toLocaleString("en-IN")}) and ring-fenced events (₹${safePool.ringFencedEventsAmount.toLocaleString("en-IN")}) are already reserved.`,
-    `Full ₹${purchaseCheck.amount.toLocaleString("en-IN")} delays your ${safePool.primaryGoal.title} jar by ${purchaseCheck.goalDelayDays} days.`,
-  ];
-
-  const nextStep =
-    purchaseCheck.verdict === "APPROVED"
-      ? `Go ahead with ₹${purchaseCheck.amount.toLocaleString("en-IN")} and keep ₹${purchaseCheck.netSafePoolAfter.toLocaleString("en-IN")} safe until payday.`
-      : swap.suggestion;
-
-  const simpler =
-    purchaseCheck.verdict === "APPROVED"
-      ? `You have ₹${safePool.netSafePool.toLocaleString("en-IN")} safe cash left after bills, so this ₹${purchaseCheck.amount.toLocaleString("en-IN")} spend is safe.`
-      : `Spend ₹${swap.estimatedCost.toLocaleString("en-IN")} instead of ₹${purchaseCheck.amount.toLocaleString("en-IN")} so you protect your bills and save ₹${swap.potentialSavings.toLocaleString("en-IN")}.`;
-
-  const reply = `**${verdictWord}**\n\n${bullets.map((b) => `• ${b}`).join("\n")}\n\n👉 **Next Step:** ${nextStep}\n\n💡 **Explain Even Simpler:** ${simpler}`;
   const advice = parseAgentReplyToCoachAnswer(prompt, reply, purchaseCheck, safePool);
-  const verification = verifyReplyNumbersAgainstTools(reply, toolCalls);
+
+  // STEP 4: enforceRules runs LAST and can override anything
+  const enforced = enforceRules(
+    {
+      intent: "purchase_check",
+      verdict: rawVerdict,
+      reply,
+      advice,
+      purchaseCheck,
+      skipSwapFlow: rawSkipSwapFlow,
+      toolCalls,
+      verification: verifyReplyNumbersAgainstTools(reply, toolCalls),
+      ruleOverrides: [],
+    },
+    guardState
+  );
 
   return {
-    intent: "purchase_check",
-    skipSwapFlow: false,
-    extractedPrice: purchaseCheck.amount,
-    reply,
-    verdict: purchaseCheck.verdict,
-    toolCalls,
-    advice,
-    purchaseCheck,
-    verification,
+    intent: enforced.intent,
+    skipSwapFlow: enforced.skipSwapFlow,
+    extractedPrice: enforced.purchaseCheck?.amount ?? (enforced.verdict === "CLARIFY" ? 0 : intentResult.extractedPrice),
+    reply: enforced.reply,
+    verdict: enforced.verdict,
+    toolCalls: enforced.toolCalls,
+    advice: enforced.advice,
+    purchaseCheck: enforced.purchaseCheck,
+    verification: enforced.verification,
+    ruleOverrides: enforced.ruleOverrides,
+    stateValidation,
   };
 }

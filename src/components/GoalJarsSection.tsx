@@ -38,6 +38,8 @@ import {
 import confetti from "canvas-confetti";
 import { RiskDetailsModal } from "./RiskDetailsModal";
 
+import { formatLocalDateISO } from "@/lib/finance/safePool";
+
 interface GoalJarsSectionProps {
   onOpenRiskDetails?: () => void;
 }
@@ -45,9 +47,11 @@ interface GoalJarsSectionProps {
 export const GoalJarsSection: React.FC<GoalJarsSectionProps> = ({ onOpenRiskDetails }) => {
   const {
     profile,
+    analysis,
     addGoalJar,
     deleteGoalJar,
     claimSavings,
+    addTransaction,
     updateCreditCardDues,
     isAutoPayPaused,
   } = useFinancialMemory();
@@ -69,13 +73,10 @@ export const GoalJarsSection: React.FC<GoalJarsSectionProps> = ({ onOpenRiskDeta
     }
   };
 
-  // Net Safe Pool calculation
+  // Single Safe Pool source of truth: income − fixed bills − spent − ring-fenced events
   const totalLinkedBankCash = profile.totalLinkedBankCash ?? 48500;
   const upcomingCardDues = profile.creditCardDues ?? 17908;
-  const ringFencedEventsAmount = (profile.calendarEvents || [])
-    .filter((e) => e.isPreLocked && !e.isPaid && e.category !== "autopay")
-    .reduce((sum, e) => sum + (e.budget || 0), 0);
-  const netSafePool = Math.max(0, totalLinkedBankCash - upcomingCardDues - ringFencedEventsAmount);
+  const netSafePool = analysis.remainingMonthlyPool;
 
   const handleOpenTopUp = (goal: GoalJar) => {
     setTopUpGoal(goal);
@@ -103,8 +104,18 @@ export const GoalJarsSection: React.FC<GoalJarsSectionProps> = ({ onOpenRiskDeta
       return;
     }
 
-    // 1. Deduct from Total Linked Bank Cash (so Net Safe Pool is reduced)
+    // 1. Deduct from Safe Pool by recording a Safe Vault Top-Up transfer + updating bank cash
     const newBankCash = Math.max(0, totalLinkedBankCash - amt);
+    addTransaction({
+      id: "tx_vault_" + Date.now(),
+      date: formatLocalDateISO(new Date()),
+      amount: amt,
+      merchant: `Safe Vault Top-Up: ${topUpGoal.title}`,
+      category: "Investments & SIPs",
+      spendingType: "Survival Need",
+      triggerTag: "goal-vault-topup",
+      notes: `Transferred to ${topUpGoal.title} Goal Jar`,
+    });
 
     // 2. Add to goal's saved amount
     claimSavings(topUpGoal.id, amt, `Manual top-up to ${topUpGoal.title} Safe Vault`);

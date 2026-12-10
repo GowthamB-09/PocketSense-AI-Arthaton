@@ -32,15 +32,27 @@ export const RiskDetailsModal: React.FC<RiskDetailsModalProps> = ({ isOpen, onCl
   const takeHomeSalary = profile.monthlySalary || 75000;
   const upcomingCardDues = profile.creditCardDues ?? 17908;
   const bankCash = profile.totalLinkedBankCash ?? 48500;
-  const netSafePool = Math.max(0, bankCash - upcomingCardDues);
+  const netSafePool = analysis.remainingMonthlyPool;
   const threshold = Math.round(takeHomeSalary * 0.20); // 20% safety trigger threshold (₹15,000)
   const cardBillRatio = takeHomeSalary > 0 ? upcomingCardDues / takeHomeSalary : 0;
   const cardBillPercent = Math.round(cardBillRatio * 100);
   const isTriggered = cardBillRatio > 0.20;
 
-  // Split between primary cards
-  const iciciDue = Math.round(upcomingCardDues * 0.56);
-  const hdfcDue = upcomingCardDues - iciciDue;
+  // Split between primary cards + dynamic due labels from calendar events
+  const autopayEvents = (profile.calendarEvents || []).filter((e) => e.category === "autopay");
+  const iciciEvent = autopayEvents.find((e) => /icici/i.test(e.title));
+  const hdfcEvent = autopayEvents.find((e) => /hdfc/i.test(e.title));
+  const formatDueLabel = (iso?: string) => {
+    if (!iso) return "Upcoming cycle due date";
+    const d = new Date(iso + "T00:00:00");
+    if (isNaN(d.getTime())) return iso;
+    const today = new Date();
+    const todayMid = new Date(today.getFullYear(), today.getMonth(), today.getDate());
+    const diff = Math.max(0, Math.round((d.getTime() - todayMid.getTime()) / (1000 * 60 * 60 * 24)));
+    return `Due ${d.toLocaleDateString("en-US", { month: "short", day: "numeric" })} (${diff} days left)`;
+  };
+  const iciciDue = iciciEvent?.budget ?? Math.round(upcomingCardDues * 0.56);
+  const hdfcDue = upcomingCardDues > 0 ? Math.max(0, upcomingCardDues - iciciDue) : 0;
 
   const handlePayCardBills = () => {
     payCardBills();
@@ -214,7 +226,7 @@ export const RiskDetailsModal: React.FC<RiskDetailsModalProps> = ({ isOpen, onCl
                   {formatINR(netSafePool)}
                 </span>
                 <span className="text-[10px] text-emerald-600 block mt-0.5 font-sans">
-                  Unchanged after payment
+                  Cards already in Fixed/Spent
                 </span>
               </div>
             </div>
@@ -233,7 +245,7 @@ export const RiskDetailsModal: React.FC<RiskDetailsModalProps> = ({ isOpen, onCl
                   </div>
                   <div>
                     <span className="font-semibold text-slate-900 block">Amazon Pay ICICI Card (**8810)</span>
-                    <span className="text-[11px] text-slate-500">Due on 22nd (4 days left)</span>
+                    <span className="text-[11px] text-slate-500">{formatDueLabel(iciciEvent?.date)}</span>
                   </div>
                 </div>
                 <div className="text-right">
@@ -249,7 +261,7 @@ export const RiskDetailsModal: React.FC<RiskDetailsModalProps> = ({ isOpen, onCl
                   </div>
                   <div>
                     <span className="font-semibold text-slate-900 block">Millennia Credit Card (**3321)</span>
-                    <span className="text-[11px] text-slate-500">Due on 26th (8 days left)</span>
+                    <span className="text-[11px] text-slate-500">{formatDueLabel(hdfcEvent?.date)}</span>
                   </div>
                 </div>
                 <div className="text-right">
@@ -273,7 +285,7 @@ export const RiskDetailsModal: React.FC<RiskDetailsModalProps> = ({ isOpen, onCl
                   <span>Pay Card Bills Now (Deduct {formatINR(upcomingCardDues)} from Bank Cash)</span>
                 </button>
                 <p className="text-[11px] text-slate-500 leading-relaxed text-center">
-                  Deducts {formatINR(upcomingCardDues)} from your linked bank cash ({formatINR(bankCash)} → {formatINR(Math.max(0, bankCash - upcomingCardDues))}) and resets card dues to ₹0. Your Net Safe Cash Pool ({formatINR(netSafePool)}) remains unchanged. Silent Risk Guard immediately untrigs and Friday AutoPay sweeps resume.
+                  Deducts {formatINR(upcomingCardDues)} from your linked bank cash ({formatINR(bankCash)} → {formatINR(Math.max(0, bankCash - upcomingCardDues))}) and resets card dues to ₹0. Your Safe Pool ({formatINR(netSafePool)}) stays unchanged because card spends are already accounted for in Fixed Bills &amp; Spent. Silent Risk Guard immediately untrigs and Friday AutoPay sweeps resume.
                 </p>
               </div>
             ) : (
@@ -290,7 +302,7 @@ export const RiskDetailsModal: React.FC<RiskDetailsModalProps> = ({ isOpen, onCl
 
         {/* Modal Footer */}
         <div className="p-4 bg-slate-50 border-t border-slate-100 flex items-center justify-between text-xs font-mono text-slate-500">
-          <span>Salary Cycle: Day {analysis.currentDayOfMonth || 14} of {analysis.daysInMonth || 30}</span>
+          <span>Salary Cycle: Day {analysis.currentDayOfMonth} of {analysis.daysInMonth}</span>
           <button
             onClick={onClose}
             className="px-3 py-1.5 rounded-lg border border-slate-200 hover:bg-white text-slate-700 transition-colors font-semibold"

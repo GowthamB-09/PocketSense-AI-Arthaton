@@ -124,6 +124,8 @@ export interface DailyBudgetAnalysis {
   totalLinkedBankCash: number;
   cardBillRatio: number;
   cardBillPercent: number;
+  ringFencedEventsAmount?: number;
+  cardBillsAccountingNote?: string;
 }
 
 export interface SmsParseResult {
