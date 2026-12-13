@@ -81,6 +81,8 @@ export interface FinancialMemoryProfile {
   creditCardDues?: number;
   totalLinkedBankCash?: number;
   calendarEvents?: CalendarEvent[];
+  aiConsentGranted?: boolean;
+  aiSuggestionHistory?: AiSuggestionRecord[];
 }
 
 export type CalendarEventCategory = "birthday" | "wedding" | "party" | "autopay" | "payday";
@@ -128,6 +130,42 @@ export interface DailyBudgetAnalysis {
   cardBillsAccountingNote?: string;
 }
 
+export type SuggestionFeature =
+  | "sms_parser"
+  | "scan_guard"
+  | "risk_recovery"
+  | "recurring"
+  | "goal_transfer";
+
+export type SuggestionStatus = "pending" | "accepted" | "rejected";
+
+export interface AiSuggestionRecord {
+  id: string;
+  timestamp: string;
+  feature: SuggestionFeature;
+  title: string;
+  summary: string;
+  dataSnapshot: Record<string, unknown>;
+  source: "gemini" | "rule_fallback";
+  status: SuggestionStatus;
+}
+
+export interface SmsVerificationResult {
+  isValid: boolean;
+  isMalformed: boolean;
+  amountVerified: boolean;
+  amountMismatch: boolean;
+  dateVerified: boolean;
+  dateMismatch: boolean;
+  dateAssumedToday: boolean;
+  expectedDateFromSms?: string | null;
+  merchantVerified: boolean;
+  merchantMismatch: boolean;
+  isDuplicate: boolean;
+  duplicateReason?: string | null;
+  warnings: string[];
+}
+
 export interface SmsParseResult {
   merchant: string;
   amount: number;
@@ -140,8 +178,10 @@ export interface SmsParseResult {
   confidenceScore: number;
   explanation: string;
   rawText: string;
+  maskedRawText?: string;
   isSalaryCredit?: boolean;
   isFixedCommitment?: boolean;
+  verification?: SmsVerificationResult;
 }
 
 export interface ImpulseCheckRequest {

@@ -2,9 +2,11 @@
 
 import React, { createContext, useContext, useEffect, useState } from "react";
 import {
+  AiSuggestionRecord,
   DailyBudgetAnalysis,
   FinancialMemoryProfile,
   GoalJar,
+  SuggestionStatus,
   Transaction,
   CalendarEvent,
 } from "@/types";
@@ -62,6 +64,12 @@ interface FinancialMemoryContextType {
   deleteCalendarEvent: (id: string) => void;
   togglePreLock: (id: string) => void;
   markEventPaid: (id: string) => void;
+  aiConsentGranted: boolean;
+  grantAiConsent: () => void;
+  revokeAiConsent: () => void;
+  aiSuggestionHistory: AiSuggestionRecord[];
+  addAiSuggestion: (record: Omit<AiSuggestionRecord, "id" | "timestamp">) => string;
+  resolveAiSuggestion: (id: string, status: Exclude<SuggestionStatus, "pending">) => void;
   getAiPromptContext: () => string;
 }
 
@@ -109,7 +117,11 @@ export function FinancialMemoryProvider({ children }: { children: React.ReactNod
 
   const loadSyntheticDemo = () => {
     const demo = resetStorageToDemo();
-    setProfile({ ...demo.profile });
+    setProfile({
+      ...demo.profile,
+      aiConsentGranted: false,
+      aiSuggestionHistory: [],
+    });
     setTransactions([...demo.transactions]);
   };
 
@@ -121,6 +133,8 @@ export function FinancialMemoryProvider({ children }: { children: React.ReactNod
       disciplineStreak: 0,
       totalSavedToJars: 0,
       pastImpulseDecisions: [],
+      aiConsentGranted: false,
+      aiSuggestionHistory: [],
       goals: SYNTHETIC_DEMO_PROFILE.goals.map((g) => ({
         ...g,
         currentAmount: 0,
@@ -481,6 +495,60 @@ export function FinancialMemoryProvider({ children }: { children: React.ReactNod
     });
   };
 
+  const aiConsentGranted = Boolean(profile.aiConsentGranted);
+  const aiSuggestionHistory = Array.isArray(profile.aiSuggestionHistory)
+    ? profile.aiSuggestionHistory
+    : [];
+
+  const grantAiConsent = () => {
+    setProfile((prev) => {
+      const updated = { ...prev, aiConsentGranted: true };
+      saveProfile(updated);
+      return updated;
+    });
+  };
+
+  const revokeAiConsent = () => {
+    setProfile((prev) => {
+      const updated = { ...prev, aiConsentGranted: false };
+      saveProfile(updated);
+      return updated;
+    });
+  };
+
+  const addAiSuggestion = (record: Omit<AiSuggestionRecord, "id" | "timestamp">): string => {
+    const id = `sug_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const entry: AiSuggestionRecord = {
+      ...record,
+      id,
+      timestamp: new Date().toISOString(),
+    };
+    setProfile((prev) => {
+      const existing = Array.isArray(prev.aiSuggestionHistory) ? prev.aiSuggestionHistory : [];
+      const updated = {
+        ...prev,
+        aiSuggestionHistory: [entry, ...existing].slice(0, 50),
+      };
+      saveProfile(updated);
+      return updated;
+    });
+    return id;
+  };
+
+  const resolveAiSuggestion = (id: string, status: Exclude<SuggestionStatus, "pending">) => {
+    setProfile((prev) => {
+      const existing = Array.isArray(prev.aiSuggestionHistory) ? prev.aiSuggestionHistory : [];
+      const updated = {
+        ...prev,
+        aiSuggestionHistory: existing.map((item) =>
+          item.id === id ? { ...item, status } : item
+        ),
+      };
+      saveProfile(updated);
+      return updated;
+    });
+  };
+
   const getAiPromptContext = (): string => {
     const { dailySafeToSpend, remainingMonthlyPool, daysRemaining, projectedRunOutDay, statusLevel } = analysis;
     const goalsSummary = profile.goals
@@ -547,6 +615,12 @@ ${profile.vulnerabilityZones.map((z) => `- ${z}`).join("\n")}
         deleteCalendarEvent,
         togglePreLock,
         markEventPaid,
+        aiConsentGranted,
+        grantAiConsent,
+        revokeAiConsent,
+        aiSuggestionHistory,
+        addAiSuggestion,
+        resolveAiSuggestion,
         getAiPromptContext,
       }}
     >

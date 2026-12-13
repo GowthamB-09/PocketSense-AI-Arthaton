@@ -5,11 +5,15 @@ import { translateFinanceJargon } from "@/lib/ai/coachResponses";
 import { toStructuredIntentJson } from "@/lib/ai/classifyIntent";
 import { classifyIntentWithLLM } from "@/lib/ai/classifyIntentLLM";
 import { enforceRules } from "@/lib/ai/enforceRules";
+import { maskSensitiveFinancialData } from "@/lib/ai/privacyMasker";
+import { ClientFinancialState, ClientFinancialStateSchema } from "@/lib/ai/stateSchema";
 import {
-  INITIAL_CALENDAR_EVENTS,
-  SYNTHETIC_DEMO_PROFILE,
-  SYNTHETIC_TRANSACTIONS,
-} from "@/lib/demo/syntheticStudentData";
+  checkRateLimit,
+  rateLimitExceededResponse,
+  readBoundedJsonBody,
+  withTimeout,
+} from "@/lib/security/apiGuards";
+import { Transaction } from "@/types";
 import { validateState } from "@/lib/finance/safePool";
 import {
   AgentToolTraceItem,
@@ -17,12 +21,18 @@ import {
   LendTransferCheckResult,
   PurchaseCheckResult,
   SafePoolResult,
+  createPayGuardTools,
+  getDefaultSampleState,
   get_safe_pool,
-  payGuardTools,
+  check_purchase,
   parseAgentReplyToCoachAnswer,
   runOfflinePayGuardAgent,
   verifyReplyNumbersAgainstTools,
 } from "@/lib/ai/payGuardTools";
+
+const MAX_COACH_BODY_BYTES = 64 * 1024;
+const MAX_PROMPT_LENGTH = 600;
+const COACH_AI_TIMEOUT_MS = 8000;
 
 /**
  * System prompt for the Ask AI Pay Guard tool-calling agent.
@@ -55,27 +65,71 @@ FRIEND-TEXTING RESPONSE FORMAT:
 
 export async function POST(req: Request) {
   try {
-    const body = await req.json();
-    const { prompt, stream = false, overrideAmount } = body;
+    const rate = checkRateLimit(req, {
+      routeKey: "api_coach",
+      maxRequests: 30,
+      windowMs: 60_000,
+    });
+    if (!rate.allowed) {
+      return rateLimitExceededResponse(rate.retryAfterSeconds);
+    }
+
+    const parsedBody = await readBoundedJsonBody<{
+      prompt?: unknown;
+      stream?: boolean;
+      overrideAmount?: unknown;
+      aiConsentGranted?: boolean;
+      state?: unknown;
+    }>(req, MAX_COACH_BODY_BYTES);
+
+    if (!parsedBody.ok) {
+      return NextResponse.json({ error: parsedBody.error }, { status: parsedBody.status });
+    }
+
+    const { prompt, stream = false, overrideAmount, aiConsentGranted = true, state: rawState } =
+      parsedBody.data;
 
     if (!prompt || typeof prompt !== "string" || !prompt.trim()) {
       return NextResponse.json({ error: "Prompt is required" }, { status: 400 });
     }
 
     const cleanPrompt = prompt.trim();
+    if (cleanPrompt.length > MAX_PROMPT_LENGTH) {
+      return NextResponse.json(
+        { error: `Prompt exceeds maximum allowed length of ${MAX_PROMPT_LENGTH} characters.` },
+        { status: 400 }
+      );
+    }
+
+    let liveState: ClientFinancialState | undefined;
+    if (rawState !== undefined && rawState !== null) {
+      const stateCheck = ClientFinancialStateSchema.safeParse(rawState);
+      if (!stateCheck.success) {
+        return NextResponse.json(
+          {
+            error: "Invalid client financial state payload",
+            details: stateCheck.error.issues.slice(0, 5),
+          },
+          { status: 400 }
+        );
+      }
+      liveState = stateCheck.data;
+    }
+
+    const effectiveState = liveState ?? getDefaultSampleState();
 
     // STEP 0: Validate state BEFORE running Pay Guard
-    const safePoolSnapshot = get_safe_pool();
+    const safePoolSnapshot = get_safe_pool(liveState);
     const stateValidation = validateState({
       income: safePoolSnapshot.monthlySalary,
       fixedBills: safePoolSnapshot.fixedBillsAndSips,
       spent: safePoolSnapshot.spentThisMonth,
       ringFencedEvents: safePoolSnapshot.ringFencedEventsAmount,
       safePool: safePoolSnapshot.netSafePool,
-      salaryCreditDay: SYNTHETIC_DEMO_PROFILE.salaryCreditDay || 1,
+      salaryCreditDay: effectiveState.salaryCreditDay || 1,
       daysToPayday: safePoolSnapshot.daysLeftInCycle,
-      transactions: SYNTHETIC_TRANSACTIONS,
-      calendarEvents: INITIAL_CALENDAR_EVENTS,
+      transactions: effectiveState.transactions as unknown as Transaction[],
+      calendarEvents: effectiveState.calendarEvents,
     });
 
     if (!stateValidation.isValid) {
@@ -110,9 +164,11 @@ export async function POST(req: Request) {
       });
     }
 
-    // STEP 1: Classify intent FIRST via LLM with strict JSON schema + masked PII (rule fallback if unavailable or low confidence)
+    // STEP 1: Classify intent FIRST via LLM with strict JSON schema + masked PII (rule fallback if no consent, unavailable, or low confidence)
+    const canUseCloudAI = Boolean(aiConsentGranted) && isGeminiConfigured;
     const intentResult = await classifyIntentWithLLM(cleanPrompt, {
       overrideAmount: typeof overrideAmount === "number" ? overrideAmount : undefined,
+      skipLLMWait: !canUseCloudAI,
     });
     const classificationJson = toStructuredIntentJson(intentResult);
 
@@ -207,17 +263,25 @@ export async function POST(req: Request) {
       }`;
     }
 
-    // Live Gemini Tool-Calling Agent path
-    if (isGeminiConfigured) {
+    // Live Gemini Tool-Calling Agent path (only with consent + configured API key)
+    let fallbackReason: string | null = !aiConsentGranted
+      ? "Cloud AI paused by user privacy preference — deterministic rule-based coach used."
+      : !isGeminiConfigured
+      ? "Gemini API key not configured — deterministic rule-based coach used."
+      : null;
+
+    if (canUseCloudAI) {
       try {
-        const agentPrompt = `${intentInstruction}\nUser input: "${cleanPrompt}"`;
+        const maskedPromptResult = maskSensitiveFinancialData(cleanPrompt);
+        const agentPrompt = `${intentInstruction}\nUser input: "${maskedPromptResult.maskedText}"`;
+        const boundTools = createPayGuardTools(liveState);
 
         if (stream) {
           const streamResult = streamText({
             model: geminiModel,
             system: PAY_GUARD_AGENT_SYSTEM_PROMPT,
             prompt: agentPrompt,
-            tools: payGuardTools,
+            tools: boundTools,
             maxSteps: 6,
           });
 
@@ -229,16 +293,20 @@ export async function POST(req: Request) {
           });
         }
 
-        const result = await generateText({
-          model: geminiModel,
-          system: PAY_GUARD_AGENT_SYSTEM_PROMPT,
-          prompt: agentPrompt,
-          tools: payGuardTools,
-          maxSteps: 6,
-          experimental_prepareStep: async ({ stepNumber }) => ({
-            toolChoice: stepNumber === 0 ? "required" : "auto",
+        const result = await withTimeout(
+          generateText({
+            model: geminiModel,
+            system: PAY_GUARD_AGENT_SYSTEM_PROMPT,
+            prompt: agentPrompt,
+            tools: boundTools,
+            maxSteps: 6,
+            experimental_prepareStep: async ({ stepNumber }) => ({
+              toolChoice: stepNumber === 0 ? "required" : "auto",
+            }),
           }),
-        });
+          COACH_AI_TIMEOUT_MS,
+          "Pay Guard AI timed out — switched to deterministic rule-based coach."
+        );
 
         const toolCalls: AgentToolTraceItem[] = [];
         for (const step of result.steps || []) {
@@ -268,7 +336,11 @@ export async function POST(req: Request) {
 
         const safePoolData =
           (safePoolCall?.result as SafePoolResult | undefined) || safePoolSnapshot;
-        const purchaseCheckData = (purchaseCall?.result as PurchaseCheckResult | undefined) || null;
+        const purchaseCheckData =
+          intentResult.intent === "purchase_check"
+            ? (purchaseCall?.result as PurchaseCheckResult | undefined) ||
+              check_purchase(intentResult.amount, intentResult.category, liveState)
+            : null;
         const giftCheckData = (giftCall?.result as GiftBudgetCheckResult | undefined) || null;
         const lendCheckData = (lendCall?.result as LendTransferCheckResult | undefined) || null;
 
@@ -319,6 +391,9 @@ export async function POST(req: Request) {
         return NextResponse.json({
           success: true,
           source: "gemini-tool-agent",
+          dataSource: safePoolSnapshot.dataSource,
+          usedRuleFallback: false,
+          fallbackReason: null,
           intent: enforced.intent,
           classification: classificationJson,
           skipSwapFlow: enforced.skipSwapFlow,
@@ -333,12 +408,16 @@ export async function POST(req: Request) {
           stateValidation,
         });
       } catch (geminiError) {
-        console.warn("Gemini tool agent error, falling back to sample tool agent:", geminiError);
+        fallbackReason =
+          geminiError instanceof Error && geminiError.message
+            ? `AI unavailable (${geminiError.message}) — deterministic rule-based coach used.`
+            : "AI request failed — deterministic rule-based coach used.";
+        console.warn("Gemini tool agent error, falling back to deterministic tool agent:", geminiError);
       }
     }
 
-    // Deterministic Sample Tool Agent Fallback (already calls enforceRules LAST)
-    const offlineAgentResult = runOfflinePayGuardAgent(cleanPrompt);
+    // Deterministic Tool Agent Fallback bound to liveState (already calls enforceRules LAST)
+    const offlineAgentResult = runOfflinePayGuardAgent(cleanPrompt, undefined, liveState);
 
     if (stream) {
       const encoder = new TextEncoder();
@@ -366,7 +445,11 @@ export async function POST(req: Request) {
 
     return NextResponse.json({
       success: true,
-      source: "sample-tool-agent",
+      source: liveState ? "live-rule-agent" : "sample-tool-agent",
+      dataSource: safePoolSnapshot.dataSource,
+      usedRuleFallback: true,
+      fallbackReason:
+        fallbackReason || "Deterministic rule-based coach used.",
       intent: offlineAgentResult.intent,
       classification: classificationJson,
       skipSwapFlow: offlineAgentResult.skipSwapFlow,

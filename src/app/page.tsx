@@ -196,7 +196,7 @@ function DashboardContent() {
           </div>
 
           <div className="text-slate-400 text-[11px] font-mono">
-            Zero-login • Safe &amp; Private • All data stored locally on your device
+            Zero bank logins • Ledger saved locally • Optional masked queries sent to AI only with consent
           </div>
         </div>
       </footer>

@@ -1,6 +1,7 @@
 import { generateObject } from "ai";
 import { z } from "zod";
 import { geminiModel, isGeminiConfigured } from "@/lib/ai/gemini";
+import { withTimeout } from "@/lib/security/apiGuards";
 import { parseAmount } from "@/lib/ai/parseAmount";
 import {
   IntentClassificationResult,
@@ -45,13 +46,17 @@ PRIVACY & SAFETY RULES:
 - Expand Indian scales accurately: "5k" -> 5000, "1.5 lakh" -> 150000. Numbers followed by days/weeks/din/hafte are TIME periods, so amount MUST be 0.`;
 
 async function defaultGeminiIntentCaller(maskedText: string): Promise<StructuredIntentJson> {
-  const { object } = await generateObject({
-    model: geminiModel,
-    schema: IntentJsonSchema,
-    system: CLASSIFIER_SYSTEM_PROMPT,
-    prompt: `Classify this masked user message:\n"${maskedText}"`,
-    temperature: 0,
-  });
+  const { object } = await withTimeout(
+    generateObject({
+      model: geminiModel,
+      schema: IntentJsonSchema,
+      system: CLASSIFIER_SYSTEM_PROMPT,
+      prompt: `Classify this masked user message:\n"${maskedText}"`,
+      temperature: 0,
+    }),
+    5000,
+    "Intent classification AI timed out"
+  );
   return object;
 }
 

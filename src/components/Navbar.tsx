@@ -269,7 +269,7 @@ export const Navbar: React.FC<NavbarProps> = ({
               <span>Gmail Bank/Card Auto-Forward:</span>
               <span className="text-amber-700 font-bold flex items-center gap-1">
                 <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />
-                Demo
+                Simulated
               </span>
             </div>
 
@@ -278,7 +278,7 @@ export const Navbar: React.FC<NavbarProps> = ({
               <span>Phone UPI Webhook:</span>
               <span className="text-amber-700 font-bold flex items-center gap-1">
                 <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />
-                Demo
+                Simulated
               </span>
             </div>
           </div>

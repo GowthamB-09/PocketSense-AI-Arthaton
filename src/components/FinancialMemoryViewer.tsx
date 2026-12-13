@@ -20,7 +20,13 @@ export const FinancialMemoryViewer: React.FC<FinancialMemoryViewerProps> = ({
   isOpen,
   onClose,
 }) => {
-  const { profile, analysis, loadSyntheticDemo } = useFinancialMemory();
+  const {
+    profile,
+    analysis,
+    loadSyntheticDemo,
+    aiConsentGranted,
+    aiSuggestionHistory,
+  } = useFinancialMemory();
 
   if (!isOpen) return null;
 
@@ -128,11 +134,55 @@ export const FinancialMemoryViewer: React.FC<FinancialMemoryViewerProps> = ({
             </div>
           </div>
 
+          {/* AI Suggestion History (Simple Log) */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="text-[10px] font-mono uppercase tracking-wider text-slate-500 font-semibold">
+                AI Suggestion Audit History ({aiSuggestionHistory.length})
+              </span>
+              <span className="text-[10px] font-mono text-slate-500">
+                Consent: {aiConsentGranted ? "Masked AI ON" : "Local Rules Only"}
+              </span>
+            </div>
+            {aiSuggestionHistory.length === 0 ? (
+              <p className="text-xs text-slate-500 bg-slate-50 border border-slate-200 rounded-lg p-2.5">
+                No AI suggestions reviewed yet. Parsed SMS/email reviews appear here with the exact data snapshot and your Accept/Reject choice.
+              </p>
+            ) : (
+              <div className="space-y-1.5 max-h-36 overflow-y-auto">
+                {aiSuggestionHistory.slice(0, 10).map((entry) => (
+                  <div
+                    key={entry.id}
+                    className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 text-xs flex items-center justify-between gap-2"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-semibold text-slate-900 truncate">{entry.title}</div>
+                      <div className="text-[10px] font-mono text-slate-500 truncate">
+                        {entry.summary} • {entry.source === "gemini" ? "Gemini AI" : "Rule Fallback"}
+                      </div>
+                    </div>
+                    <span
+                      className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded-full border shrink-0 ${
+                        entry.status === "accepted"
+                          ? "bg-emerald-50 border-emerald-200 text-emerald-800"
+                          : entry.status === "rejected"
+                          ? "bg-rose-50 border-rose-200 text-rose-800"
+                          : "bg-amber-50 border-amber-200 text-amber-800"
+                      }`}
+                    >
+                      {entry.status.toUpperCase()}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
           {/* Privacy Note */}
           <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 flex items-center gap-3">
             <ShieldCheck className="w-5 h-5 text-emerald-700 shrink-0" />
             <span className="text-xs leading-relaxed">
-              <strong>Non-Custodial Privacy:</strong> 100% of financial habits, goals, and transactions reside strictly on your local device. Zero cloud databases or bank logins.
+              <strong>Local-First Storage &amp; Consented Masked AI:</strong> Your financial ledger, goals, and habits stay in your browser&apos;s local storage with zero cloud database or bank logins. When you enable AI consent, only masked queries (without account, card, UPI, PAN, or phone numbers) are sent to our server AI route.
             </span>
           </div>
         </div>

@@ -14,16 +14,22 @@ import {
 export function parseSmsHeuristically(smsText: string): SmsParseResult {
   const clean = smsText.trim();
 
-  // 1. Extract Amount
+  // 1. Extract Amount (strictly exclude dates, times, card endings, OTPs, and refs)
   let amount = 0;
-  const amountMatch = clean.match(/(?:(?:Rs\.?|INR|₹)\s*([\d,]+(?:\.\d{1,2})?))|(?:\bdebited by\s*([\d,]+(?:\.\d{1,2})?))/i);
+  const amountMatch = clean.match(
+    /(?:(?:Rs\.?|INR|₹)\s*([\d,]+(?:\.\d{1,2})?))|(?:\b(?:debited\s+by|debited\s+for|credited\s+by|spent|paid)\s+(?:Rs\.?|INR|₹)?\s*([\d,]+(?:\.\d{1,2})?))/i
+  );
   if (amountMatch) {
     const rawNum = (amountMatch[1] || amountMatch[2]).replace(/,/g, "");
     amount = parseFloat(rawNum);
-  } else {
-    const fallbackNumMatch = clean.match(/\b(\d{2,6}(?:\.\d{1,2})?)\b/);
+  } else if (!/\b(?:otp|pin|cvv|verification\s+code)\b/i.test(clean)) {
+    const stripped = clean
+      .replace(/\b\d{1,2}[-/](?:[A-Za-z]{3}|\d{1,2})[-/]\d{2,4}\b/g, " ")
+      .replace(/\b\d{1,2}:\d{2}(?::\d{2})?\b/g, " ")
+      .replace(/\b(?:a\/c|acct?|account|card|ending|xx+|ref|utr|rrn|txn)[\s:/*#-]*\d+\b/gi, " ");
+    const fallbackNumMatch = stripped.match(/(?:^|\s)([\d,]+(?:\.\d{1,2})?)\s*(?:rs|inr|paid|spent)\b/i);
     if (fallbackNumMatch) {
-      amount = parseFloat(fallbackNumMatch[1]);
+      amount = parseFloat(fallbackNumMatch[1].replace(/,/g, ""));
     }
   }
 
@@ -243,6 +249,8 @@ export function parseSmsHeuristically(smsText: string): SmsParseResult {
 
   const isFixedCommitment = !isSalaryCredit && (category === "Rent & Fixed Utilities" || category === "Investments & SIPs");
 
+  const isMalformed = !Number.isFinite(amount) || amount <= 0;
+
   return {
     merchant,
     amount,
@@ -252,8 +260,10 @@ export function parseSmsHeuristically(smsText: string): SmsParseResult {
     upiRef,
     bank,
     triggerTag,
-    confidenceScore: 0.95,
-    explanation: isSalaryCredit
+    confidenceScore: isMalformed ? 0.25 : 0.95,
+    explanation: isMalformed
+      ? "Could not extract a valid INR transaction amount — please inspect or edit before saving."
+      : isSalaryCredit
       ? "Identified monthly salary credit — ready to set budget income."
       : `Classified as ${spendingType} (${category}) based on professional spending pattern.`,
     rawText: smsText,

@@ -1,10 +1,45 @@
 import { NextResponse } from "next/server";
 import { CURATED_BUDGET_RESTAURANTS, buildGoogleMapsUrl, PlaceSwapItem } from "@/lib/maps/placesService";
+import {
+  checkRateLimit,
+  rateLimitExceededResponse,
+  readBoundedJsonBody,
+  withTimeout,
+} from "@/lib/security/apiGuards";
+
+const MAX_PLACES_BODY_BYTES = 8 * 1024;
+const MAX_PLACES_QUERY_LENGTH = 200;
 
 export async function POST(req: Request) {
   try {
-    const body = await req.json().catch(() => ({}));
-    const { query = "", lat, lng, originalPrice = 800 } = body;
+    const rate = checkRateLimit(req, {
+      routeKey: "api_places",
+      maxRequests: 30,
+      windowMs: 60_000,
+    });
+    if (!rate.allowed) {
+      return rateLimitExceededResponse(rate.retryAfterSeconds);
+    }
+
+    const parsedBody = await readBoundedJsonBody<{
+      query?: unknown;
+      lat?: unknown;
+      lng?: unknown;
+      originalPrice?: unknown;
+    }>(req, MAX_PLACES_BODY_BYTES);
+    if (!parsedBody.ok) {
+      return NextResponse.json({ error: parsedBody.error }, { status: parsedBody.status });
+    }
+
+    const rawQuery = typeof parsedBody.data.query === "string" ? parsedBody.data.query.trim() : "";
+    if (rawQuery.length > MAX_PLACES_QUERY_LENGTH) {
+      return NextResponse.json(
+        { error: `Query exceeds maximum length of ${MAX_PLACES_QUERY_LENGTH} characters.` },
+        { status: 400 }
+      );
+    }
+    const query = rawQuery;
+    const { lat, lng, originalPrice = 800 } = parsedBody.data;
 
     const rawKey =
       process.env.VITE_GOOGLE_MAPS_API_KEY ||
@@ -22,7 +57,8 @@ export async function POST(req: Request) {
         const centerLat = Number(lat) || 12.9716;
         const centerLng = Number(lng) || 77.5946;
 
-        const response = await fetch("https://places.googleapis.com/v1/places:searchText", {
+        const response = await withTimeout(
+          fetch("https://places.googleapis.com/v1/places:searchText", {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
@@ -45,7 +81,10 @@ export async function POST(req: Request) {
             minRating: 4.2,
             maxResultCount: 6,
           }),
-        });
+        }),
+          6000,
+          "Places API timed out"
+        );
 
         if (response.ok) {
           const data = await response.json();

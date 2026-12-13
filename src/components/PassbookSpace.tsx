@@ -211,7 +211,7 @@ export const PassbookSpace: React.FC<PassbookSpaceProps> = () => {
                       )}
                     </div>
                     <span className="text-[10px] font-mono font-bold px-1.5 py-0.2 rounded bg-amber-50 text-amber-800 border border-amber-200">
-                      Demo
+                      Simulated
                     </span>
                   </div>
                   <span className="text-xs font-mono text-slate-500 truncate block">
@@ -261,7 +261,7 @@ export const PassbookSpace: React.FC<PassbookSpaceProps> = () => {
                       )}
                     </div>
                     <span className="text-[10px] font-mono font-bold px-1.5 py-0.2 rounded bg-amber-50 text-amber-800 border border-amber-200">
-                      Demo
+                      Simulated
                     </span>
                   </div>
                   <span className="text-xs font-mono text-slate-500 truncate block">
@@ -271,7 +271,7 @@ export const PassbookSpace: React.FC<PassbookSpaceProps> = () => {
               </div>
               <span className="text-[10px] font-mono font-semibold px-2 py-1 rounded-full bg-amber-50 text-amber-800 border border-amber-200 shrink-0 flex items-center gap-1">
                 <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />
-                Demo
+                Simulated
               </span>
             </div>
           </div>

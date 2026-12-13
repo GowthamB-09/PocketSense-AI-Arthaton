@@ -5,6 +5,7 @@ import {
   SYNTHETIC_DEMO_PROFILE,
   SYNTHETIC_TRANSACTIONS,
 } from "@/lib/demo/syntheticStudentData";
+import { ClientFinancialState, buildSanitizedClientState } from "@/lib/ai/stateSchema";
 import { CoachAnswer, translateFinanceJargon } from "@/lib/ai/coachResponses";
 import { classifyIntent, PayGuardIntent } from "@/lib/ai/classifyIntent";
 import {
@@ -18,6 +19,7 @@ import {
   StateValidationResult,
   calculateDaysToPayday,
   computeSafePoolFromState,
+  formatLocalDateISO,
   validateState,
 } from "@/lib/finance/safePool";
 import {
@@ -36,6 +38,35 @@ export type {
   StateValidationResult,
 };
 export { extractToolGroundedNumbers, verifyReplyNumbersAgainstTools, validateState };
+
+export type PayGuardDataSource =
+  | "live_user_state"
+  | "live_user_transactions"
+  | "sample_synthetic_profile"
+  | "sample_synthetic_transactions";
+
+export function getDefaultSampleState(): ClientFinancialState {
+  return buildSanitizedClientState(
+    {
+      ...SYNTHETIC_DEMO_PROFILE,
+      calendarEvents:
+        SYNTHETIC_DEMO_PROFILE.calendarEvents?.length
+          ? SYNTHETIC_DEMO_PROFILE.calendarEvents
+          : INITIAL_CALENDAR_EVENTS,
+    },
+    SYNTHETIC_TRANSACTIONS
+  );
+}
+
+function resolvePayGuardState(liveState?: ClientFinancialState): {
+  state: ClientFinancialState;
+  isLive: boolean;
+} {
+  if (liveState) {
+    return { state: liveState, isLive: true };
+  }
+  return { state: getDefaultSampleState(), isLive: false };
+}
 
 export interface SafePoolResult {
   monthlySalary: number;
@@ -61,7 +92,7 @@ export interface SafePoolResult {
     remainingToSave: number;
     percentFunded: number;
   };
-  dataSource: "sample_synthetic_profile";
+  dataSource: PayGuardDataSource;
 }
 
 export interface UpcomingBillsResult {
@@ -82,7 +113,7 @@ export interface UpcomingBillsResult {
   excessOverThreshold: number;
   silentRiskGuardActive: boolean;
   note: string;
-  dataSource: "sample_synthetic_profile";
+  dataSource: PayGuardDataSource;
 }
 
 export interface RingFencedEventsResult {
@@ -101,7 +132,7 @@ export interface RingFencedEventsResult {
   percentOfLinkedCash: number;
   count: number;
   note: string;
-  dataSource: "sample_synthetic_profile";
+  dataSource: PayGuardDataSource;
 }
 
 export interface SpendByCategoryResult {
@@ -120,7 +151,7 @@ export interface SpendByCategoryResult {
   impulseWantPercentOfTracked: number;
   highestDiscretionaryCategory: string;
   highestDiscretionaryAmount: number;
-  dataSource: "sample_synthetic_transactions";
+  dataSource: PayGuardDataSource;
 }
 
 export interface PurchaseCheckResult {
@@ -149,6 +180,9 @@ export interface PurchaseCheckResult {
   swapSkipThreshold: number;
   isAffordable?: boolean;
   shortfallAmount?: number;
+  earliestAffordableDate?: string | null;
+  earliestAffordableLabel?: string | null;
+  waitReason?: string | null;
   recommendedIndianAlternative: {
     title: string;
     estimatedCost: number;
@@ -157,6 +191,7 @@ export interface PurchaseCheckResult {
     netSafePoolAfterSwap: number;
     dailySafeLimitAfterSwap: number;
     suggestion: string;
+    isEstimate?: true;
   } | null;
   reasoning: string;
 }
@@ -170,7 +205,7 @@ export interface DaysAllowanceResult {
   ringFencedEventsAmount: number;
   spendableAllowanceForDays: number;
   working: string;
-  dataSource: "sample_synthetic_profile";
+  dataSource: PayGuardDataSource;
 }
 
 export interface SkipDiningResult {
@@ -184,7 +219,7 @@ export interface SkipDiningResult {
   goalDaysSaved: number;
   primaryGoalTitle: string;
   working: string;
-  dataSource: "sample_synthetic_transactions";
+  dataSource: PayGuardDataSource;
 }
 
 export interface GiftBudgetCheckResult {
@@ -202,7 +237,7 @@ export interface GiftBudgetCheckResult {
   isAffordable: boolean;
   shortfallAmount: number;
   verdict: "APPROVED" | "CAUTION" | "BLOCKED";
-  dataSource: "sample_synthetic_profile";
+  dataSource: PayGuardDataSource;
 }
 
 export interface LendTransferCheckResult {
@@ -221,21 +256,29 @@ export interface LendTransferCheckResult {
   shortfallAmount: number;
   riskTier: "ALLOW_WITH_CAUTION" | "HIGH_RISK_WARNING" | "BLOCKED_EXCEEDS_SAFE_POOL";
   verdict: "CAUTION" | "BLOCKED";
-  dataSource: "sample_synthetic_profile";
+  dataSource: PayGuardDataSource;
 }
 
 /**
- * Sample-data tool: computes all Safe Pool, salary breakdown, daily limit,
- * and Goal Jar totals/percentages deterministically in code.
+ * Computes all Safe Pool, salary breakdown, daily limit,
+ * and Goal Jar totals/percentages deterministically in code from current user state.
  */
-export function get_safe_pool(): SafePoolResult {
-  const profile = SYNTHETIC_DEMO_PROFILE;
-  const cycle = calculateDaysToPayday(profile.salaryCreditDay || 1);
-  const pool = computeSafePoolFromState(profile, SYNTHETIC_TRANSACTIONS);
+export function get_safe_pool(liveState?: ClientFinancialState): SafePoolResult {
+  const { state, isLive } = resolvePayGuardState(liveState);
+  const cycle = calculateDaysToPayday(state.salaryCreditDay || 1);
+  const pool = computeSafePoolFromState(
+    {
+      monthlySalary: state.monthlySalary,
+      fixedEssentials: state.fixedEssentials,
+      calendarEvents: state.calendarEvents,
+      creditCardDues: state.creditCardDues,
+    },
+    state.transactions
+  );
 
   const monthlySalary = pool.income;
   const fixedBillsAndSips = pool.fixedBills;
-  const totalLinkedBankCash = profile.totalLinkedBankCash ?? 48500;
+  const totalLinkedBankCash = state.totalLinkedBankCash ?? 0;
   const upcomingCardDues = pool.upcomingCardDues;
   const ringFencedEventsAmount = pool.ringFencedEvents;
   const netSafePool = pool.safePool;
@@ -249,12 +292,21 @@ export function get_safe_pool(): SafePoolResult {
   const daysLeftInCycle = cycle.daysRemaining;
   const dailySafeSpend = Math.floor(netSafePool / Math.max(1, daysLeftInCycle));
 
-  const goal = profile.goals[0] || {
-    id: "goal_iphone",
-    title: "New iPhone",
-    currentAmount: 42000,
-    targetAmount: 80000,
-  };
+  const goal =
+    state.goals[0] ||
+    (isLive
+      ? {
+          id: "goal_primary",
+          title: "Primary Goal",
+          currentAmount: 0,
+          targetAmount: 0,
+        }
+      : {
+          id: "goal_iphone",
+          title: "New iPhone",
+          currentAmount: 42000,
+          targetAmount: 80000,
+        });
 
   return {
     monthlySalary,
@@ -278,24 +330,28 @@ export function get_safe_pool(): SafePoolResult {
       currentAmount: goal.currentAmount,
       targetAmount: goal.targetAmount,
       remainingToSave: Math.max(0, goal.targetAmount - goal.currentAmount),
-      percentFunded: Math.round((goal.currentAmount / Math.max(1, goal.targetAmount)) * 100),
+      percentFunded:
+        goal.targetAmount > 0
+          ? Math.round((goal.currentAmount / goal.targetAmount) * 100)
+          : 0,
     },
-    dataSource: "sample_synthetic_profile",
+    dataSource: isLive ? "live_user_state" : "sample_synthetic_profile",
   };
 }
 
 /**
- * Sample-data tool: computes upcoming credit card AutoPay bills, salary percentage,
- * and Silent Risk Guard threshold numbers in code.
+ * Computes upcoming credit card AutoPay bills, salary percentage,
+ * and Silent Risk Guard threshold numbers in code from current user state.
  */
-export function get_upcoming_bills(): UpcomingBillsResult {
-  const salary = SYNTHETIC_DEMO_PROFILE.monthlySalary || 75000;
-  const rawBills = INITIAL_CALENDAR_EVENTS.filter((evt) => evt.category === "autopay" && !evt.isPaid);
+export function get_upcoming_bills(liveState?: ClientFinancialState): UpcomingBillsResult {
+  const { state, isLive } = resolvePayGuardState(liveState);
+  const salary = state.monthlySalary || 75000;
+  const rawBills = state.calendarEvents.filter((evt) => evt.category === "autopay" && !evt.isPaid);
 
   const totalUpcomingBills =
-    rawBills.reduce((sum, b) => sum + b.budget, 0) ||
-    SYNTHETIC_DEMO_PROFILE.creditCardDues ||
-    17908;
+    rawBills.length > 0
+      ? rawBills.reduce((sum, b) => sum + b.budget, 0)
+      : state.creditCardDues;
 
   const bills = rawBills.map((evt) => ({
     id: evt.id,
@@ -325,24 +381,26 @@ export function get_upcoming_bills(): UpcomingBillsResult {
     note: silentRiskGuardActive
       ? `Upcoming card dues (₹${totalUpcomingBills.toLocaleString("en-IN")}) are ${percentOfSalary}% of salary, above the ${riskThresholdPercent}% guard limit (₹${riskThresholdAmount.toLocaleString("en-IN")}), so Friday Goal Jar AutoPay sweeps are paused.`
       : `Upcoming card dues (₹${totalUpcomingBills.toLocaleString("en-IN")}) are safely within the ${riskThresholdPercent}% salary limit.`,
-    dataSource: "sample_synthetic_profile",
+    dataSource: isLive ? "live_user_state" : "sample_synthetic_profile",
   };
 }
 
 /**
- * Sample-data tool: returns ring-fenced personal calendar events (birthdays, weddings, outings)
- * and exact pre-locked totals/percentages computed in code.
+ * Returns ring-fenced personal calendar events (birthdays, weddings, outings)
+ * and exact pre-locked totals/percentages computed in code from current user state.
  */
-export function get_ring_fenced_events(): RingFencedEventsResult {
-  const totalLinkedBankCash = SYNTHETIC_DEMO_PROFILE.totalLinkedBankCash ?? 48500;
-  const events = INITIAL_CALENDAR_EVENTS
-    .filter((evt) => evt.category !== "autopay" && !evt.isPaid)
+export function get_ring_fenced_events(liveState?: ClientFinancialState): RingFencedEventsResult {
+  const { state, isLive } = resolvePayGuardState(liveState);
+  const totalLinkedBankCash = state.totalLinkedBankCash ?? 0;
+  const events = state.calendarEvents
+    .filter((evt) => evt.category !== "autopay" && evt.category !== "payday" && !evt.isPaid)
     .map((evt) => ({
       id: evt.id,
       title: evt.title,
       date: evt.date,
       budget: evt.budget,
-      percentOfLinkedCash: Math.round((evt.budget / Math.max(1, totalLinkedBankCash)) * 100),
+      percentOfLinkedCash:
+        totalLinkedBankCash > 0 ? Math.round((evt.budget / totalLinkedBankCash) * 100) : 0,
       category: evt.category,
       isPreLocked: evt.isPreLocked,
       isPaid: Boolean(evt.isPaid),
@@ -353,9 +411,8 @@ export function get_ring_fenced_events(): RingFencedEventsResult {
     .filter((evt) => evt.isPreLocked)
     .reduce((sum, evt) => sum + evt.budget, 0);
 
-  const percentOfLinkedCash = Math.round(
-    (totalRingFencedAmount / Math.max(1, totalLinkedBankCash)) * 100
-  );
+  const percentOfLinkedCash =
+    totalLinkedBankCash > 0 ? Math.round((totalRingFencedAmount / totalLinkedBankCash) * 100) : 0;
 
   return {
     events,
@@ -363,16 +420,16 @@ export function get_ring_fenced_events(): RingFencedEventsResult {
     percentOfLinkedCash,
     count: events.length,
     note: "Pre-locked event budgets are already deducted from your Net Safe Pool so daily spends cannot touch them.",
-    dataSource: "sample_synthetic_profile",
+    dataSource: isLive ? "live_user_state" : "sample_synthetic_profile",
   };
 }
 
 /**
- * Sample-data tool: aggregates sample transactions by spending category
- * with exact INR totals and percentages computed in code.
+ * Aggregates transactions by spending category with exact INR totals and percentages computed in code.
  */
-export function get_spend_by_category(): SpendByCategoryResult {
-  const salary = SYNTHETIC_DEMO_PROFILE.monthlySalary || 75000;
+export function get_spend_by_category(liveState?: ClientFinancialState): SpendByCategoryResult {
+  const { state, isLive } = resolvePayGuardState(liveState);
+  const salary = state.monthlySalary || 75000;
   const grouped = new Map<
     string,
     { totalSpent: number; transactionCount: number; merchants: Set<string> }
@@ -382,7 +439,7 @@ export function get_spend_by_category(): SpendByCategoryResult {
   let fixedSpendTotal = 0;
   let impulseWantSpend = 0;
 
-  for (const tx of SYNTHETIC_TRANSACTIONS) {
+  for (const tx of state.transactions) {
     totalTrackedSpend += tx.amount;
     if (tx.category === "Rent & Fixed Utilities" || tx.category === "Investments & SIPs") {
       fixedSpendTotal += tx.amount;
@@ -402,16 +459,16 @@ export function get_spend_by_category(): SpendByCategoryResult {
   }
 
   const discretionarySpendTotal = Math.max(0, totalTrackedSpend - fixedSpendTotal);
-  const impulseWantPercentOfTracked = Math.round(
-    (impulseWantSpend / Math.max(1, totalTrackedSpend)) * 100
-  );
+  const impulseWantPercentOfTracked =
+    totalTrackedSpend > 0 ? Math.round((impulseWantSpend / totalTrackedSpend) * 100) : 0;
 
   const categories = Array.from(grouped.entries())
     .map(([category, data]) => ({
       category,
       totalSpent: data.totalSpent,
       transactionCount: data.transactionCount,
-      percentOfTrackedSpend: Math.round((data.totalSpent / Math.max(1, totalTrackedSpend)) * 100),
+      percentOfTrackedSpend:
+        totalTrackedSpend > 0 ? Math.round((data.totalSpent / totalTrackedSpend) * 100) : 0,
       percentOfSalary: Math.round((data.totalSpent / Math.max(1, salary)) * 100),
       sampleMerchants: Array.from(data.merchants).slice(0, 3),
     }))
@@ -430,7 +487,7 @@ export function get_spend_by_category(): SpendByCategoryResult {
     impulseWantPercentOfTracked,
     highestDiscretionaryCategory: discretionaryCategories[0]?.category || "Dining & Social",
     highestDiscretionaryAmount: discretionaryCategories[0]?.totalSpent || 0,
-    dataSource: "sample_synthetic_transactions",
+    dataSource: isLive ? "live_user_transactions" : "sample_synthetic_transactions",
   };
 }
 
@@ -463,26 +520,26 @@ function getIndianMarketSwap(
       : "Zudio / Souled Store Essentials";
     const saved = amount - altCost;
     customText = isFootwear
-      ? `Grab clean Red Tape or Campus retro court sneakers (~₹${altCost.toLocaleString("en-IN")} on Myntra/Ajio) instead of ₹${amount.toLocaleString("en-IN")} branded pairs—same crisp street look, ₹${saved.toLocaleString("en-IN")} saved.`
-      : `Pick clean basics from Zudio or The Souled Store (~₹${altCost.toLocaleString("en-IN")}) instead of ₹${amount.toLocaleString("en-IN")} fast-fashion splurges—save ₹${saved.toLocaleString("en-IN")}.`;
+      ? `Estimated cheaper option: Red Tape or Campus retro court sneakers (estimated ~₹${altCost.toLocaleString("en-IN")} on Myntra/Ajio) instead of ₹${amount.toLocaleString("en-IN")} pairs—estimated ₹${saved.toLocaleString("en-IN")} saved.`
+      : `Estimated cheaper option: basics from Zudio or The Souled Store (estimated ~₹${altCost.toLocaleString("en-IN")}) instead of ₹${amount.toLocaleString("en-IN")} splurges—estimated ₹${saved.toLocaleString("en-IN")} saved.`;
   } else if (/dining|food|dinner|lunch|cafe|coffee|drinks|beer|party|swiggy|zomato|eat/i.test(cat)) {
     altCost = amount <= 400 ? Math.max(50, Math.round(amount * 0.45)) : Math.min(340, Math.round(amount * 0.4));
-    title = "Local Top-Rated Budget Spot (Meghana Foods / Truffles / Third Wave)";
+    title = "Local Budget Spot (Meghana Foods / Truffles / Third Wave — Estimate)";
     const saved = amount - altCost;
-    customText = `Swap the ₹${amount.toLocaleString("en-IN")} splurge for a ₹${altCost.toLocaleString("en-IN")} meal at a top-rated local spot like Meghana Foods or Truffles and keep ₹${saved.toLocaleString("en-IN")}.`;
+    customText = `Estimated cheaper option: swap the ₹${amount.toLocaleString("en-IN")} splurge for an estimated ~₹${altCost.toLocaleString("en-IN")} meal at a budget spot like Meghana Foods or Truffles to keep ~₹${saved.toLocaleString("en-IN")}.`;
   } else if (/entertainment|movie|concert|outing|ticket|show|pvr|inox/i.test(cat)) {
     altCost = amount > 250 ? 199 : Math.round(amount * 0.5);
-    title = "Monthly Netflix Mobile Plan";
+    title = "Monthly Netflix Mobile Plan (Estimate)";
     const saved = amount - altCost;
-    customText = `Grab a monthly Netflix Mobile plan (₹${altCost}) instead of a single ₹${amount.toLocaleString("en-IN")} ticket—unlimited shows all month and ₹${saved.toLocaleString("en-IN")} saved.`;
+    customText = `Estimated cheaper option: Netflix Mobile plan (estimated ₹${altCost}/month) instead of a ₹${amount.toLocaleString("en-IN")} outing—estimated ₹${saved.toLocaleString("en-IN")} saved.`;
   } else if (/tech|gadget|headphone|audio|watch|electronics|phone/i.test(cat)) {
     altCost = Math.round((amount * 0.35) / 100) * 100;
-    title = "CMF by Nothing / Realme / Boat Value Pick";
+    title = "CMF by Nothing / Realme / Boat Value Pick (Estimate)";
     const saved = amount - altCost;
-    customText = `Check value leaders like CMF by Nothing or Realme (~₹${altCost.toLocaleString("en-IN")}) to save ₹${saved.toLocaleString("en-IN")}.`;
+    customText = `Estimated cheaper option: CMF by Nothing or Realme (~₹${altCost.toLocaleString("en-IN")} estimate) instead of ₹${amount.toLocaleString("en-IN")}—estimated ₹${saved.toLocaleString("en-IN")} saved.`;
   } else {
     const saved = amount - altCost;
-    customText = `Cap this spend around ₹${altCost.toLocaleString("en-IN")} and protect ₹${saved.toLocaleString("en-IN")} in your Safe Pool.`;
+    customText = `Cap this spend around ~₹${altCost.toLocaleString("en-IN")} (estimate) to protect ₹${saved.toLocaleString("en-IN")} in your Safe Pool.`;
   }
 
   // Guardrail: swap price must ALWAYS be positive and strictly lower than original amount
@@ -503,6 +560,7 @@ function getIndianMarketSwap(
     netSafePoolAfterSwap,
     dailySafeLimitAfterSwap,
     suggestion: customText,
+    isEstimate: true as const,
   };
 }
 
@@ -510,10 +568,13 @@ function getIndianMarketSwap(
  * Sample-data tool: computes spendable allowance for N days using the formula:
  * (Safe Pool / days to payday) * N - ring-fenced event money.
  */
-export function calculate_days_spending_allowance(days: number): DaysAllowanceResult {
+export function calculate_days_spending_allowance(
+  days: number,
+  liveState?: ClientFinancialState
+): DaysAllowanceResult {
   const safeDays = Number.isFinite(days) && days > 0 ? Math.round(days) : 1;
-  const pool = get_safe_pool();
-  const events = get_ring_fenced_events();
+  const pool = get_safe_pool(liveState);
+  const events = get_ring_fenced_events(liveState);
 
   const dailySafeSpend = pool.dailySafeSpend; // Math.floor(Safe Pool / daysToPayday)
   const grossAllowanceForDays = dailySafeSpend * safeDays;
@@ -533,21 +594,24 @@ export function calculate_days_spending_allowance(days: number): DaysAllowanceRe
     ringFencedEventsAmount: events.totalRingFencedAmount,
     spendableAllowanceForDays,
     working,
-    dataSource: "sample_synthetic_profile",
+    dataSource: liveState ? "live_user_state" : "sample_synthetic_profile",
   };
 }
 
 /**
- * Sample-data tool: calculates expected savings from skipping N days of eating out
- * based on actual sample Dining & Social transaction velocity.
+ * Calculates expected savings from skipping N days of eating out
+ * based on actual Dining & Social transaction velocity in current user state.
  */
-export function calculate_skip_eating_out_savings(days: number): SkipDiningResult {
+export function calculate_skip_eating_out_savings(
+  days: number,
+  liveState?: ClientFinancialState
+): SkipDiningResult {
   const safeDays = Number.isFinite(days) && days > 0 ? Math.round(days) : 1;
-  const pool = get_safe_pool();
-  const spend = get_spend_by_category();
+  const pool = get_safe_pool(liveState);
+  const spend = get_spend_by_category(liveState);
 
   const diningCategory = spend.categories.find((c) => c.category === "Dining & Social");
-  const diningSpendSoFar = diningCategory?.totalSpent || 5520;
+  const diningSpendSoFar = diningCategory?.totalSpent ?? (liveState ? 0 : 5520);
   const elapsedDays = Math.max(1, pool.cycleDay);
   const dailyDiningAverage = Math.round(diningSpendSoFar / elapsedDays);
   const estimatedSavings = dailyDiningAverage * safeDays;
@@ -567,22 +631,26 @@ export function calculate_skip_eating_out_savings(days: number): SkipDiningResul
     goalDaysSaved,
     primaryGoalTitle: pool.primaryGoal.title,
     working,
-    dataSource: "sample_synthetic_transactions",
+    dataSource: liveState ? "live_user_transactions" : "sample_synthetic_transactions",
   };
 }
 
 /**
- * Sample-data tool: computes EVERY post-purchase balance, percentage, daily limit,
- * goal delay, and Smart Swap savings in TypeScript code so the AI never does math.
+ * Computes EVERY post-purchase balance, percentage, daily limit,
+ * goal delay, and Smart Swap savings in TypeScript code from current user state.
  */
-export function check_purchase(amount: number, category: string): PurchaseCheckResult {
+export function check_purchase(
+  amount: number,
+  category: string,
+  liveState?: ClientFinancialState
+): PurchaseCheckResult {
   const safeAmount = Number.isFinite(amount) && amount > 0 ? Math.round(amount) : 0;
   const cleanCategory = (category || "General Extra Spend").trim();
 
-  const safePool = get_safe_pool();
-  const bills = get_upcoming_bills();
-  const events = get_ring_fenced_events();
-  const spendSummary = get_spend_by_category();
+  const safePool = get_safe_pool(liveState);
+  const bills = get_upcoming_bills(liveState);
+  const events = get_ring_fenced_events(liveState);
+  const spendSummary = get_spend_by_category(liveState);
 
   const netSafePoolAfter = Math.max(0, safePool.netSafePool - safeAmount);
   const dailySafeLimitAfter = Math.floor(netSafePoolAfter / safePool.daysLeftInCycle);
@@ -615,9 +683,51 @@ export function check_purchase(amount: number, category: string): PurchaseCheckR
         safePool.daysLeftInCycle
       );
 
+  const sortedBills = [...bills.bills].sort((a, b) => a.dueDate.localeCompare(b.dueDate));
+  const sortedEvents = [...events.events]
+    .filter((e) => e.isPreLocked)
+    .sort((a, b) => a.date.localeCompare(b.date));
+  const cycleInfo = calculateDaysToPayday(resolvePayGuardState(liveState).state.salaryCreditDay || 1);
+
+  let earliestAffordableDate: string | null = cycleInfo.todayISO;
+  let earliestAffordableLabel: string | null = "Today";
+  let waitReason: string | null = null;
+
+  if (verdict === "CAUTION") {
+    const nextUpcomingBill = sortedBills.find((b) => b.dueDate < cycleInfo.nextPaydayISO);
+    if (nextUpcomingBill) {
+      const [y, m, d] = nextUpcomingBill.dueDate.split("-").map(Number);
+      const afterBill = new Date(y, (m || 1) - 1, (d || 1) + 1);
+      const afterBillISO = formatLocalDateISO(afterBill);
+      const useBillDate = afterBillISO < cycleInfo.nextPaydayISO;
+      earliestAffordableDate = useBillDate ? afterBillISO : cycleInfo.nextPaydayISO;
+      earliestAffordableLabel = useBillDate
+        ? `After ${nextUpcomingBill.title} (${earliestAffordableDate})`
+        : `Next Payday (${cycleInfo.nextPaydayLabel}, ${cycleInfo.nextPaydayISO})`;
+    } else {
+      earliestAffordableDate = cycleInfo.nextPaydayISO;
+      earliestAffordableLabel = `Next Payday (${cycleInfo.nextPaydayLabel}, ${cycleInfo.nextPaydayISO})`;
+    }
+    const namedConstraint =
+      nextUpcomingBill?.title ||
+      sortedEvents[0]?.title ||
+      safePool.primaryGoal.title;
+    waitReason = `${percentOfSafePool}% of your Net Safe Pool—wait until ${earliestAffordableLabel} to protect ${namedConstraint} and your ${safePool.primaryGoal.title} goal.`;
+  } else if (verdict === "BLOCKED") {
+    earliestAffordableDate = cycleInfo.nextPaydayISO;
+    earliestAffordableLabel = `Next Payday (${cycleInfo.nextPaydayLabel}, ${cycleInfo.nextPaydayISO})`;
+    const namedConstraint =
+      sortedBills[0]?.title ||
+      sortedEvents[0]?.title ||
+      safePool.primaryGoal.title;
+    waitReason = !isAffordable
+      ? `Short by ₹${shortfallAmount.toLocaleString("en-IN")}—wait until ${earliestAffordableLabel} so ${namedConstraint} stays covered.`
+      : `${percentOfSafePool}% of Safe Pool exceeds your safe single-spend limit—hold until ${earliestAffordableLabel} to protect ${namedConstraint}.`;
+  }
+
   let reasoning = !isAffordable
-    ? `₹${safeAmount.toLocaleString("en-IN")} is not affordable — it exceeds your Net Safe Pool (₹${safePool.netSafePool.toLocaleString("en-IN")}) by ₹${shortfallAmount.toLocaleString("en-IN")}.`
-    : `Spending ₹${safeAmount.toLocaleString("en-IN")} on ${cleanCategory} leaves ₹${netSafePoolAfter.toLocaleString("en-IN")} in your Net Safe Pool across ${safePool.daysLeftInCycle} days (after reserving ₹${bills.totalUpcomingBills.toLocaleString("en-IN")} for card bills and ₹${events.totalRingFencedAmount.toLocaleString("en-IN")} for ${events.events[0]?.title || "ring-fenced events"}).`;
+    ? `₹${safeAmount.toLocaleString("en-IN")} is not affordable right now — it exceeds your Net Safe Pool (₹${safePool.netSafePool.toLocaleString("en-IN")}) by ₹${shortfallAmount.toLocaleString("en-IN")}${sortedBills[0] ? ` while keeping ${sortedBills[0].title} protected` : ""}.`
+    : `Spending ₹${safeAmount.toLocaleString("en-IN")} on ${cleanCategory} leaves ₹${netSafePoolAfter.toLocaleString("en-IN")} in your Net Safe Pool across ${safePool.daysLeftInCycle} days (after reserving ₹${bills.totalUpcomingBills.toLocaleString("en-IN")} for ${sortedBills[0]?.title || "card bills"} and ₹${events.totalRingFencedAmount.toLocaleString("en-IN")} for ${sortedEvents[0]?.title || "ring-fenced events"}).`;
   if (catSpend && isAffordable) {
     reasoning += ` You have already spent ₹${catSpend.totalSpent.toLocaleString("en-IN")} in ${catSpend.category} this month.`;
   }
@@ -648,6 +758,9 @@ export function check_purchase(amount: number, category: string): PurchaseCheckR
     swapSkipThreshold: 100,
     isAffordable,
     shortfallAmount,
+    earliestAffordableDate,
+    earliestAffordableLabel,
+    waitReason,
     recommendedIndianAlternative,
     reasoning,
   };
@@ -660,11 +773,12 @@ export function check_purchase(amount: number, category: string): PurchaseCheckR
 export function check_gift_budget(
   capAmount: number,
   counterparty?: string | null,
-  category = "Gifts"
+  category = "Gifts",
+  liveState?: ClientFinancialState
 ): GiftBudgetCheckResult {
   const safeCap = Number.isFinite(capAmount) && capAmount > 0 ? Math.round(capAmount) : 0;
-  const safePool = get_safe_pool();
-  const events = get_ring_fenced_events();
+  const safePool = get_safe_pool(liveState);
+  const events = get_ring_fenced_events(liveState);
 
   const isAffordable = safeCap <= safePool.netSafePool;
   const shortfallAmount = isAffordable ? 0 : safeCap - safePool.netSafePool;
@@ -695,20 +809,21 @@ export function check_gift_budget(
     isAffordable,
     shortfallAmount,
     verdict,
-    dataSource: "sample_synthetic_profile",
+    dataSource: liveState ? "live_user_state" : "sample_synthetic_profile",
   };
 }
 
 /**
- * Sample-data tool: evaluates lending or transferring cash as money that may not return.
+ * Evaluates lending or transferring cash as money that may not return.
  * Allow with caution if < 20% of Safe Pool, warn above 20%, block above Safe Pool.
  */
 export function check_lend_or_transfer(
   amount: number,
-  counterparty?: string | null
+  counterparty?: string | null,
+  liveState?: ClientFinancialState
 ): LendTransferCheckResult {
   const safeAmount = Number.isFinite(amount) && amount > 0 ? Math.round(amount) : 0;
-  const safePool = get_safe_pool();
+  const safePool = get_safe_pool(liveState);
 
   const thresholdAmount = Math.floor(safePool.netSafePool * (LEND_SAFE_POOL_WARN_PERCENT / 100));
   const exactShare = safePool.netSafePool > 0 ? safeAmount / safePool.netSafePool : 1;
@@ -747,90 +862,94 @@ export function check_lend_or_transfer(
     shortfallAmount,
     riskTier,
     verdict,
-    dataSource: "sample_synthetic_profile",
+    dataSource: liveState ? "live_user_state" : "sample_synthetic_profile",
   };
 }
 
 /**
- * Vercel AI SDK tool definitions exposed to Gemini in Ask AI Pay Guard.
+ * Factory creating Vercel AI SDK tool definitions bound to the user's live state (or sample state if omitted).
  * Every financial total, percentage, and Safe Pool number is calculated inside these tools.
  */
-export const payGuardTools = {
-  get_safe_pool: tool({
-    description:
-      "Get all Safe Pool numbers, salary percentages, daily safe spend limit, days left until payday, and primary Goal Jar totals/percentages pre-computed from sample data.",
-    parameters: z.object({}),
-    execute: async () => get_safe_pool(),
-  }),
-  get_upcoming_bills: tool({
-    description:
-      "Get upcoming credit card AutoPay bills, due dates, pre-computed % of monthly salary, 20% risk threshold amount, and Silent Risk Guard status.",
-    parameters: z.object({}),
-    execute: async () => get_upcoming_bills(),
-  }),
-  get_ring_fenced_events: tool({
-    description:
-      "Get upcoming personal calendar events (birthdays, weddings, outings) and their pre-locked ring-fenced totals.",
-    parameters: z.object({}),
-    execute: async () => get_ring_fenced_events(),
-  }),
-  get_spend_by_category: tool({
-    description:
-      "Get month-to-date spending totals and pre-computed category percentages across sample transactions.",
-    parameters: z.object({}),
-    execute: async () => get_spend_by_category(),
-  }),
-  check_purchase: tool({
-    description:
-      "Compute in code whether a purchase of `amount` INR in `category` is APPROVED, CAUTION, or BLOCKED, including post-purchase Safe Pool, goal delay days, and Indian swap savings.",
-    parameters: z.object({
-      amount: z.number().describe("Purchase amount in Indian Rupees (INR), e.g. 1500 or 4500"),
-      category: z
-        .string()
-        .describe(
-          "Spending category or item type, e.g. 'Dining & Social', 'Sneakers', 'Shopping & Gear', 'Entertainment', 'Tech'"
-        ),
+export function createPayGuardTools(liveState?: ClientFinancialState) {
+  return {
+    get_safe_pool: tool({
+      description:
+        "Get all Safe Pool numbers, salary percentages, daily safe spend limit, days left until payday, and primary Goal Jar totals/percentages pre-computed from the user's current state.",
+      parameters: z.object({}),
+      execute: async () => get_safe_pool(liveState),
     }),
-    execute: async ({ amount, category }) => check_purchase(amount, category),
-  }),
-  calculate_days_spending_allowance: tool({
-    description:
-      "Calculate how much the user can safely spend over N days using: (Safe Pool / days to payday) * N - ring-fenced event money, with step-by-step working.",
-    parameters: z.object({
-      days: z.number().describe("Number of days, e.g. 5 for 'in 5 days'"),
+    get_upcoming_bills: tool({
+      description:
+        "Get upcoming credit card AutoPay bills, due dates, pre-computed % of monthly salary, 20% risk threshold amount, and Silent Risk Guard status.",
+      parameters: z.object({}),
+      execute: async () => get_upcoming_bills(liveState),
     }),
-    execute: async ({ days }) => calculate_days_spending_allowance(days),
-  }),
-  calculate_skip_eating_out_savings: tool({
-    description:
-      "Calculate how much the user saves and how it boosts Safe Pool when skipping N days of eating out based on sample Dining & Social spend.",
-    parameters: z.object({
-      days: z.number().describe("Number of days of eating out skipped, e.g. 2"),
+    get_ring_fenced_events: tool({
+      description:
+        "Get upcoming personal calendar events (birthdays, weddings, outings) and their pre-locked ring-fenced totals.",
+      parameters: z.object({}),
+      execute: async () => get_ring_fenced_events(liveState),
     }),
-    execute: async ({ days }) => calculate_skip_eating_out_savings(days),
-  }),
-  check_gift_budget: tool({
-    description:
-      "Evaluate a gift budget CAP (up to `capAmount` INR for category Gifts) against Net Safe Pool and existing ring-fenced event money.",
-    parameters: z.object({
-      capAmount: z.number().describe("Maximum gift budget cap in INR, e.g. 5000"),
-      counterparty: z.string().nullable().optional().describe("Gift recipient if mentioned"),
-      category: z.string().optional().describe("Spending category, defaults to Gifts"),
+    get_spend_by_category: tool({
+      description:
+        "Get month-to-date spending totals and pre-computed category percentages across transactions.",
+      parameters: z.object({}),
+      execute: async () => get_spend_by_category(liveState),
     }),
-    execute: async ({ capAmount, counterparty, category }) =>
-      check_gift_budget(capAmount, counterparty, category),
-  }),
-  check_lend_or_transfer: tool({
-    description:
-      "Evaluate lending or transferring money (`amount` INR) treated as unrecoverable cash against the 20% Safe Pool warning limit and Safe Pool cap.",
-    parameters: z.object({
-      amount: z.number().describe("Amount to lend or transfer in INR, e.g. 3000"),
-      counterparty: z.string().nullable().optional().describe("Recipient relationship or label"),
+    check_purchase: tool({
+      description:
+        "Compute in code whether a purchase of `amount` INR in `category` is APPROVED, CAUTION, or BLOCKED, including post-purchase Safe Pool, goal delay days, and Indian swap savings.",
+      parameters: z.object({
+        amount: z.number().describe("Purchase amount in Indian Rupees (INR), e.g. 1500 or 4500"),
+        category: z
+          .string()
+          .describe(
+            "Spending category or item type, e.g. 'Dining & Social', 'Sneakers', 'Shopping & Gear', 'Entertainment', 'Tech'"
+          ),
+      }),
+      execute: async ({ amount, category }) => check_purchase(amount, category, liveState),
     }),
-    execute: async ({ amount, counterparty }) =>
-      check_lend_or_transfer(amount, counterparty),
-  }),
-};
+    calculate_days_spending_allowance: tool({
+      description:
+        "Calculate how much the user can safely spend over N days using: (Safe Pool / days to payday) * N - ring-fenced event money, with step-by-step working.",
+      parameters: z.object({
+        days: z.number().describe("Number of days, e.g. 5 for 'in 5 days'"),
+      }),
+      execute: async ({ days }) => calculate_days_spending_allowance(days, liveState),
+    }),
+    calculate_skip_eating_out_savings: tool({
+      description:
+        "Calculate how much the user saves and how it boosts Safe Pool when skipping N days of eating out based on Dining & Social spend.",
+      parameters: z.object({
+        days: z.number().describe("Number of days of eating out skipped, e.g. 2"),
+      }),
+      execute: async ({ days }) => calculate_skip_eating_out_savings(days, liveState),
+    }),
+    check_gift_budget: tool({
+      description:
+        "Evaluate a gift budget CAP (up to `capAmount` INR for category Gifts) against Net Safe Pool and existing ring-fenced event money.",
+      parameters: z.object({
+        capAmount: z.number().describe("Maximum gift budget cap in INR, e.g. 5000"),
+        counterparty: z.string().nullable().optional().describe("Gift recipient if mentioned"),
+        category: z.string().optional().describe("Spending category, defaults to Gifts"),
+      }),
+      execute: async ({ capAmount, counterparty, category }) =>
+        check_gift_budget(capAmount, counterparty, category, liveState),
+    }),
+    check_lend_or_transfer: tool({
+      description:
+        "Evaluate lending or transferring money (`amount` INR) treated as unrecoverable cash against the 20% Safe Pool warning limit and Safe Pool cap.",
+      parameters: z.object({
+        amount: z.number().describe("Amount to lend or transfer in INR, e.g. 3000"),
+        counterparty: z.string().nullable().optional().describe("Recipient relationship or label"),
+      }),
+      execute: async ({ amount, counterparty }) =>
+        check_lend_or_transfer(amount, counterparty, liveState),
+    }),
+  };
+}
+
+export const payGuardTools = createPayGuardTools();
 
 /**
  * Converts an LLM text response + tool outputs into the 3-part scannable CoachAnswer UI model.
@@ -925,7 +1044,8 @@ export function parseAgentReplyToCoachAnswer(
  */
 export function runOfflinePayGuardAgent(
   prompt: string,
-  stateValidationOverride?: Partial<StateValidationInput>
+  stateValidationOverride?: Partial<StateValidationInput>,
+  liveState?: ClientFinancialState
 ): {
   intent: PayGuardIntent;
   skipSwapFlow: boolean;
@@ -939,17 +1059,18 @@ export function runOfflinePayGuardAgent(
   ruleOverrides: string[];
   stateValidation: StateValidationResult;
 } {
-  const safePool = get_safe_pool();
+  const activeState = resolvePayGuardState(liveState).state;
+  const safePool = get_safe_pool(activeState);
   const stateValidation = validateState({
     income: safePool.monthlySalary,
     fixedBills: safePool.fixedBillsAndSips,
     spent: safePool.spentThisMonth,
     ringFencedEvents: safePool.ringFencedEventsAmount,
     safePool: safePool.netSafePool,
-    salaryCreditDay: SYNTHETIC_DEMO_PROFILE.salaryCreditDay || 1,
+    salaryCreditDay: activeState.salaryCreditDay || 1,
     daysToPayday: safePool.daysLeftInCycle,
-    transactions: SYNTHETIC_TRANSACTIONS,
-    calendarEvents: INITIAL_CALENDAR_EVENTS,
+    transactions: activeState.transactions as unknown as typeof SYNTHETIC_TRANSACTIONS,
+    calendarEvents: activeState.calendarEvents as unknown as typeof INITIAL_CALENDAR_EVENTS,
     ...stateValidationOverride,
   });
 
@@ -1053,10 +1174,10 @@ export function runOfflinePayGuardAgent(
   // STEP 2: "budget_question" intent ALWAYS routes to Money Coach Q&A (never Smart Swaps or check_purchase)
   if (intentResult.intent === "budget_question") {
     if (intentResult.questionSubType === "days_spend_allowance" && intentResult.timePeriodDays) {
-      const events = get_ring_fenced_events();
+      const events = get_ring_fenced_events(activeState);
       toolCalls.push({ toolName: "get_ring_fenced_events", args: {}, result: events });
 
-      const allowance = calculate_days_spending_allowance(intentResult.timePeriodDays);
+      const allowance = calculate_days_spending_allowance(intentResult.timePeriodDays, activeState);
       toolCalls.push({
         toolName: "calculate_days_spending_allowance",
         args: { days: intentResult.timePeriodDays },
@@ -1105,11 +1226,11 @@ export function runOfflinePayGuardAgent(
     }
 
     if (intentResult.questionSubType === "skip_dining_days") {
-      const spend = get_spend_by_category();
+      const spend = get_spend_by_category(activeState);
       toolCalls.push({ toolName: "get_spend_by_category", args: {}, result: spend });
 
       const skipDays = intentResult.timePeriodDays || 2;
-      const skipResult = calculate_skip_eating_out_savings(skipDays);
+      const skipResult = calculate_skip_eating_out_savings(skipDays, activeState);
       toolCalls.push({
         toolName: "calculate_skip_eating_out_savings",
         args: { days: skipDays },
@@ -1158,19 +1279,19 @@ export function runOfflinePayGuardAgent(
     }
 
     const needsBills = /bill|card|due|autopay|autosave|pause|paused|risk|salary|budget|pool|safe|paisa|bacha/i.test(q);
-    const bills = needsBills ? get_upcoming_bills() : null;
+    const bills = needsBills ? get_upcoming_bills(activeState) : null;
     if (bills) {
       toolCalls.push({ toolName: "get_upcoming_bills", args: {}, result: bills });
     }
 
     const needsEvents = /event|ring|fence|birthday|calendar|lock|gift|pool|safe/i.test(q);
-    const events = needsEvents ? get_ring_fenced_events() : null;
+    const events = needsEvents ? get_ring_fenced_events(activeState) : null;
     if (events) {
       toolCalls.push({ toolName: "get_ring_fenced_events", args: {}, result: events });
     }
 
     const needsCategories = /category|categories|where did i|where am i|spending the most|top spend|highest|breakdown|history|dining|coffee|shopping|spent on|kaha kharch/i.test(q);
-    const categorySpend = needsCategories ? get_spend_by_category() : null;
+    const categorySpend = needsCategories ? get_spend_by_category(activeState) : null;
     if (categorySpend) {
       toolCalls.push({ toolName: "get_spend_by_category", args: {}, result: categorySpend });
     }
@@ -1249,13 +1370,14 @@ export function runOfflinePayGuardAgent(
 
   // STEP 2.5: "gift_budget" intent -> check cap against Safe Pool & ring-fenced events; rules run LAST
   if (intentResult.intent === "gift_budget") {
-    const events = get_ring_fenced_events();
+    const events = get_ring_fenced_events(activeState);
     toolCalls.push({ toolName: "get_ring_fenced_events", args: {}, result: events });
 
     const giftCheck = check_gift_budget(
       intentResult.amount,
       intentResult.counterparty,
-      intentResult.category || "Gifts"
+      intentResult.category || "Gifts",
+      activeState
     );
     toolCalls.push({
       toolName: "check_gift_budget",
@@ -1300,7 +1422,11 @@ export function runOfflinePayGuardAgent(
 
   // STEP 2.6: "lend_or_transfer" intent -> treat as unrecoverable; 20% caution / warn / block rules run LAST
   if (intentResult.intent === "lend_or_transfer") {
-    const lendCheck = check_lend_or_transfer(intentResult.amount, intentResult.counterparty);
+    const lendCheck = check_lend_or_transfer(
+      intentResult.amount,
+      intentResult.counterparty,
+      activeState
+    );
     toolCalls.push({
       toolName: "check_lend_or_transfer",
       args: {
@@ -1342,10 +1468,14 @@ export function runOfflinePayGuardAgent(
   }
 
   // STEP 3: "purchase_check" intent
-  const bills = get_upcoming_bills();
+  const bills = get_upcoming_bills(activeState);
   toolCalls.push({ toolName: "get_upcoming_bills", args: {}, result: bills });
 
-  const purchaseCheck = check_purchase(intentResult.extractedPrice, intentResult.category);
+  const purchaseCheck = check_purchase(
+    intentResult.extractedPrice,
+    intentResult.category,
+    activeState
+  );
   toolCalls.push({
     toolName: "check_purchase",
     args: { amount: intentResult.extractedPrice, category: intentResult.category },

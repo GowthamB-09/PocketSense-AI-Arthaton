@@ -16,16 +16,20 @@ interface AgentToolTraceProps {
   toolCalls: AgentToolTraceItem[];
   source?: string | null;
   verification?: NumberVerificationResult | null;
+  usedRuleFallback?: boolean;
+  fallbackReason?: string | null;
 }
 
 /**
- * Compact Linear-style inspector showing which sample-data functions the AI Pay Guard
+ * Compact Linear-style inspector showing which financial-state functions the AI Pay Guard
  * agent called and whether every number in the AI's reply matched tool outputs.
  */
 export const AgentToolTrace: React.FC<AgentToolTraceProps> = ({
   toolCalls,
   source,
   verification,
+  usedRuleFallback = false,
+  fallbackReason = null,
 }) => {
   const [isOpen, setIsOpen] = useState(false);
   const [selectedIdx, setSelectedIdx] = useState<number>(0);
@@ -67,12 +71,24 @@ export const AgentToolTrace: React.FC<AgentToolTraceProps> = ({
         <div className="flex items-center gap-1.5 flex-wrap">
           <span className="inline-flex items-center gap-1 text-[10px] font-mono font-bold uppercase tracking-wider text-slate-700">
             <Wrench className="w-3 h-3 text-emerald-600" />
-            <span>Tools Called ({toolCalls.length})</span>
+            <span>How was this decided? ({toolCalls.length} {toolCalls.length === 1 ? "tool" : "tools"})</span>
           </span>
           {source && (
-            <span className="inline-flex items-center gap-1 text-[10px] font-mono px-1.5 py-0.5 rounded bg-white border border-slate-200 text-slate-500">
-              <Cpu className="w-2.5 h-2.5 text-indigo-500" />
-              <span>{source === "gemini-tool-agent" ? "Gemini Tool Agent" : "Sample Tool Agent"}</span>
+            <span
+              className={`inline-flex items-center gap-1 text-[10px] font-mono px-1.5 py-0.5 rounded border ${
+                usedRuleFallback
+                  ? "bg-amber-50 border-amber-200 text-amber-800 font-semibold"
+                  : "bg-white border-slate-200 text-slate-500"
+              }`}
+            >
+              <Cpu className={`w-2.5 h-2.5 ${usedRuleFallback ? "text-amber-600" : "text-indigo-500"}`} />
+              <span>
+                {usedRuleFallback
+                  ? "Rule-based fallback"
+                  : source === "gemini-tool-agent"
+                  ? "Gemini Tool Agent"
+                  : "Live Tool Agent"}
+              </span>
             </span>
           )}
           {verification && verification.isVerified && verification.checkedCount > 0 && (
@@ -92,6 +108,13 @@ export const AgentToolTrace: React.FC<AgentToolTraceProps> = ({
           {isOpen ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
         </button>
       </div>
+
+      {/* Fallback reason note if AI was unavailable/paused */}
+      {usedRuleFallback && fallbackReason && (
+        <div className="px-2.5 py-1.5 rounded-lg bg-amber-50 border border-amber-200 text-[10px] font-mono text-amber-900">
+          {fallbackReason}
+        </div>
+      )}
 
       {/* Tool Pills Row */}
       <div className="flex flex-wrap gap-1.5">
@@ -126,7 +149,7 @@ export const AgentToolTrace: React.FC<AgentToolTraceProps> = ({
             <span>
               Output from <strong className="text-emerald-400">{formatSignature(activeCall)}</strong>
             </span>
-            <span>Code-Computed Sample Data</span>
+            <span>Code-Computed Financial Data</span>
           </div>
           <pre className="whitespace-pre-wrap break-words leading-relaxed">
             {JSON.stringify(activeCall.result, null, 2)}

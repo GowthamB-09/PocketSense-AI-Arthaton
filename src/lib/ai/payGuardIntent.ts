@@ -37,6 +37,7 @@ export interface GuardedSmartSwapResult {
   primaryPlace?: PlaceSwapItem;
   runnerUpPlaces?: PlaceSwapItem[];
   isLivePlaces: boolean;
+  isEstimate: boolean;
 }
 
 export function extractTimePeriodDays(query: string): number | null {
@@ -139,10 +140,10 @@ export function buildGuardedSmartSwap(params: {
   if (isWatch) {
     swapCost = originalCost === 14990 ? 5247 : Math.round(originalCost * 0.35);
     if (swapCost >= originalCost) return null;
-    swapTitle = "Seiko/Citizen Automatic Alternative";
+    swapTitle = "Seiko / Citizen Automatic Alternative (Estimate)";
     const savedDiff = originalCost - swapCost;
-    swapDescription = `Swap to a ${formatINR(swapCost)} curated automatic mechanical alternative—same timeless horology, ${formatINR(savedDiff)} cheaper.`;
-    simplerText = `Spend ${formatINR(swapCost)} instead of ${formatINR(originalCost)}—same classic mechanical look and save ${formatINR(savedDiff)} for your ${activeGoalTitle}.`;
+    swapDescription = `Estimated cheaper option: a ${formatINR(swapCost)} automatic watch alternative (~${formatINR(savedDiff)} cheaper than ${formatINR(originalCost)}).`;
+    simplerText = `Estimated ${formatINR(swapCost)} instead of ${formatINR(originalCost)}—save ~${formatINR(savedDiff)} toward your ${activeGoalTitle}.`;
   } else if (isFood) {
     const candidates = CURATED_BUDGET_RESTAURANTS.map((spot) => {
       let cost = spot.estimatedCost;
@@ -159,15 +160,15 @@ export function buildGuardedSmartSwap(params: {
     swapCost = primaryPlace.estimatedCost;
     swapTitle = primaryPlace.displayName;
     const savedDiff = originalCost - swapCost;
-    swapDescription = `Skip the ${formatINR(originalCost)} splurge—grab a meal at ${primaryPlace.displayName} (${primaryPlace.rating}★ on Google, ~${formatINR(primaryPlace.estimatedCost)} for one) instead. Same great food, +${formatINR(savedDiff)} swept straight into your ${activeGoalTitle} jar.`;
-    simplerText = `Dine at ${primaryPlace.displayName} (${primaryPlace.rating}★) for ~${formatINR(primaryPlace.estimatedCost)} instead of ${formatINR(originalCost)}—have equal fun while saving ${formatINR(savedDiff)} for your ${activeGoalTitle}.`;
+    swapDescription = `Estimated cheaper option: dine at ${primaryPlace.displayName} (${primaryPlace.rating}★ on Google, estimated ~${formatINR(primaryPlace.estimatedCost)} for one) instead of spending ${formatINR(originalCost)}—save ~${formatINR(savedDiff)} toward ${activeGoalTitle}.`;
+    simplerText = `Dine at ${primaryPlace.displayName} (${primaryPlace.rating}★) for ~${formatINR(primaryPlace.estimatedCost)} instead of ${formatINR(originalCost)} to save ~${formatINR(savedDiff)} for ${activeGoalTitle}.`;
   } else if (isEntertainment) {
     swapCost = originalCost > 250 ? 199 : Math.round((originalCost * 0.45) / 10) * 10;
     if (swapCost <= 0 || swapCost >= originalCost) return null;
-    swapTitle = "Monthly Netflix Mobile Plan";
+    swapTitle = "Monthly Netflix Mobile Plan (Estimate)";
     const savedDiff = originalCost - swapCost;
-    swapDescription = `Skip the single ${formatINR(originalCost)} ticket—grab a monthly Netflix plan for ${formatINR(swapCost)}, watch new releases and unlimited shows all month, and sweep +${formatINR(savedDiff)} to your ${activeGoalTitle} jar.`;
-    simplerText = `Spend ${formatINR(swapCost)} for a monthly Netflix plan instead of one ${formatINR(originalCost)} ticket, and save ${formatINR(savedDiff)} for your ${activeGoalTitle}.`;
+    swapDescription = `Estimated cheaper option: skip the ${formatINR(originalCost)} outing for a monthly streaming plan (estimated ~${formatINR(swapCost)})—save ~${formatINR(savedDiff)} toward ${activeGoalTitle}.`;
+    simplerText = `Spend ~${formatINR(swapCost)} instead of ${formatINR(originalCost)} to save ~${formatINR(savedDiff)} for ${activeGoalTitle}.`;
   } else if (isSneakers) {
     const isFootwear = /sneaker|shoes|joote|joota|footwear|kicks/i.test(text);
     swapCost =
@@ -176,20 +177,20 @@ export function buildGuardedSmartSwap(params: {
         : Math.round((originalCost * 0.3) / 50) * 50;
     if (swapCost <= 0 || swapCost >= originalCost) return null;
     swapTitle = isFootwear
-      ? "Red Tape / Campus Retro Court Sneakers"
-      : "Zudio / Souled Store Essentials";
+      ? "Red Tape / Campus Retro Court Sneakers (Estimate)"
+      : "Zudio / Souled Store Essentials (Estimate)";
     const savedDiff = originalCost - swapCost;
     swapDescription = isFootwear
-      ? `Grab a clean pair of Red Tape or Campus retro court sneakers (~${formatINR(swapCost)} on Myntra/Ajio) instead of ${formatINR(originalCost)} branded pairs—same crisp street look, ${formatINR(savedDiff)} saved.`
-      : `Pick clean essentials from Zudio or The Souled Store (~${formatINR(swapCost)}) instead of ${formatINR(originalCost)} fast-fashion splurges—${formatINR(savedDiff)} saved.`;
-    simplerText = `Spend ${formatINR(swapCost)} instead of ${formatINR(originalCost)}—keep the same style and save ${formatINR(savedDiff)} for your ${activeGoalTitle}.`;
+      ? `Estimated cheaper option: Red Tape or Campus retro court sneakers (estimated ~${formatINR(swapCost)} on Myntra/Ajio) instead of ${formatINR(originalCost)} branded pairs—estimated ${formatINR(savedDiff)} saved.`
+      : `Estimated cheaper option: basics from Zudio or The Souled Store (estimated ~${formatINR(swapCost)}) instead of ${formatINR(originalCost)}—estimated ${formatINR(savedDiff)} saved.`;
+    simplerText = `Estimated ${formatINR(swapCost)} instead of ${formatINR(originalCost)} saves ~${formatINR(savedDiff)} for ${activeGoalTitle}.`;
   } else {
     swapCost = Math.round((originalCost * 0.4) / 50) * 50;
     if (swapCost <= 0 || swapCost >= originalCost) return null;
-    swapTitle = "Curated Feel-Good Alternative";
+    swapTitle = "Budget Alternative (Estimate)";
     const savedDiff = originalCost - swapCost;
-    swapDescription = `Swap to a quality curated alternative for ${formatINR(swapCost)}—enjoy the moment, ${formatINR(savedDiff)} cheaper.`;
-    simplerText = `Spend ${formatINR(swapCost)} instead of ${formatINR(originalCost)}—have fun while saving ${formatINR(savedDiff)} for your ${activeGoalTitle}.`;
+    swapDescription = `Estimated cheaper option: cap this spend around ~${formatINR(swapCost)} to save ~${formatINR(savedDiff)}.`;
+    simplerText = `Spend ~${formatINR(swapCost)} instead of ${formatINR(originalCost)} to save ~${formatINR(savedDiff)} for ${activeGoalTitle}.`;
   }
 
   if (swapCost >= originalCost) {
@@ -229,5 +230,6 @@ export function buildGuardedSmartSwap(params: {
     primaryPlace,
     runnerUpPlaces,
     isLivePlaces: false,
+    isEstimate: true,
   };
 }

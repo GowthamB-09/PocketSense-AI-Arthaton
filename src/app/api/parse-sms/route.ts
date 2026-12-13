@@ -1,9 +1,39 @@
 import { NextResponse } from "next/server";
-import { geminiModel, isGeminiConfigured } from "@/lib/ai/gemini";
+import { geminiModel, geminiModelName, isGeminiConfigured } from "@/lib/ai/gemini";
 import { parseSmsHeuristically } from "@/lib/ai/heuristics";
-import { SmsParseResult } from "@/types";
+import { maskSensitiveFinancialData } from "@/lib/ai/privacyMasker";
+import { verifyParsedTransaction } from "@/lib/ai/smsVerification";
+import {
+  checkRateLimit,
+  rateLimitExceededResponse,
+  readBoundedJsonBody,
+  withTimeout,
+} from "@/lib/security/apiGuards";
+import { SmsParseResult, Transaction } from "@/types";
 import { generateObject } from "ai";
 import { z } from "zod";
+
+const MAX_PARSE_SMS_BODY_BYTES = 32 * 1024;
+const MAX_SMS_BATCH_SIZE = 15;
+const MAX_SMS_CHAR_LENGTH = 1500;
+const PARSE_SMS_TIMEOUT_MS = 8000;
+
+const existingTxLiteSchema = z.object({
+  id: z.string().max(80).optional().default("existing"),
+  date: z.string().max(20),
+  amount: z.number().finite().min(0),
+  merchant: z.string().max(150),
+  upiRef: z.string().max(120).optional(),
+  rawSms: z.string().max(2000).optional(),
+});
+
+const parseSmsRequestSchema = z.object({
+  smsText: z.string().max(MAX_SMS_CHAR_LENGTH).optional(),
+  texts: z.array(z.string().max(MAX_SMS_CHAR_LENGTH)).max(MAX_SMS_BATCH_SIZE).optional(),
+  demoMode: z.boolean().optional().default(false),
+  aiConsentGranted: z.boolean().optional().default(true),
+  existingTransactions: z.array(existingTxLiteSchema).max(200).optional().default([]),
+});
 
 const smsSchema = z.object({
   transactions: z.array(
@@ -37,66 +67,170 @@ const smsSchema = z.object({
   ),
 });
 
+function attachVerification(
+  items: SmsParseResult[],
+  rawList: string[],
+  maskedList: string[],
+  existingTransactions: Transaction[]
+): SmsParseResult[] {
+  const verifiedList: SmsParseResult[] = [];
+  for (let i = 0; i < items.length; i++) {
+    const rawText = rawList[i] || items[i].rawText || "";
+    const maskedRawText = maskedList[i] || rawText;
+    const baseItem: SmsParseResult = {
+      ...items[i],
+      rawText,
+      maskedRawText,
+    };
+    const verification = verifyParsedTransaction(
+      baseItem,
+      rawText,
+      existingTransactions,
+      verifiedList
+    );
+    verifiedList.push({
+      ...baseItem,
+      verification,
+    });
+  }
+  return verifiedList;
+}
+
 export async function POST(req: Request) {
   try {
-    const body = await req.json();
-    const { smsText, texts, demoMode = false } = body;
+    const rate = checkRateLimit(req, {
+      routeKey: "api_parse_sms",
+      maxRequests: 20,
+      windowMs: 60_000,
+    });
+    if (!rate.allowed) {
+      return rateLimitExceededResponse(rate.retryAfterSeconds);
+    }
 
-    const rawList: string[] = texts && Array.isArray(texts)
-      ? texts
-      : smsText
-      ? [smsText]
-      : [];
+    const parsedBody = await readBoundedJsonBody<unknown>(req, MAX_PARSE_SMS_BODY_BYTES);
+    if (!parsedBody.ok) {
+      return NextResponse.json({ error: parsedBody.error }, { status: parsedBody.status });
+    }
+
+    const bodyCheck = parseSmsRequestSchema.safeParse(parsedBody.data);
+    if (!bodyCheck.success) {
+      return NextResponse.json(
+        {
+          error: "Invalid SMS parser request",
+          details: bodyCheck.error.issues.slice(0, 5),
+        },
+        { status: 400 }
+      );
+    }
+
+    const { smsText, texts, demoMode, aiConsentGranted, existingTransactions } = bodyCheck.data;
+
+    const rawList: string[] = (texts && texts.length > 0 ? texts : smsText ? [smsText] : [])
+      .map((t) => t.trim())
+      .filter(Boolean);
 
     if (rawList.length === 0) {
       return NextResponse.json({ error: "No SMS text provided" }, { status: 400 });
     }
 
-    if (!demoMode && isGeminiConfigured) {
+    const maskedPairs = rawList.map((raw) => maskSensitiveFinancialData(raw));
+    const maskedTexts = maskedPairs.map((m) => m.maskedText);
+    const maskedFieldsSummary = Array.from(
+      new Set(maskedPairs.flatMap((m) => m.maskedFields))
+    );
+    const existingLedger = existingTransactions as unknown as Transaction[];
+
+    let fallbackReason: string | null = demoMode
+      ? "Simulated demo mode — used deterministic local rule parser."
+      : !aiConsentGranted
+      ? "Cloud AI paused by user consent setting — deterministic rule-based parser used."
+      : !isGeminiConfigured
+      ? "Gemini API key not configured — deterministic rule-based parser used."
+      : null;
+
+    if (!demoMode && aiConsentGranted && isGeminiConfigured) {
       try {
         const prompt = `You are the PocketSense AI Financial Parser for young working professionals (24–40 age group).
-Parse the following Indian bank SMS notifications into structured transaction records.
+Parse the following masked Indian bank SMS / email notifications into structured transaction records.
 Rules:
 1. Context: Rent, Mutual Fund SIPs, Cook/Maid, Gym, Groceries are 'Survival Need'. Speciality coffee, weekend brewery/dining splits, apparel sales, gourmet quick commerce are 'Impulse Want'. Recurring streaming/SaaS auto-debits (Apple, Netflix, Spotify) are 'Silent Subscription Leak'.
-2. Return amounts strictly in INR (numeric).
-3. Do not invent bank account numbers or sensitive data.
+2. Return amounts strictly in INR (numeric). Extract exact date from the message in YYYY-MM-DD when present, and exact merchant/payee name without modifying figures.
+3. Sensitive identifiers are already masked as [ACCOUNT], [CARD], [UPI_ID], [PAN], [PHONE], [EMAIL] — NEVER invent digits for masked tokens. If no valid transaction amount exists in a message, set amount to 0 and confidenceScore to 0.2.
 
-SMS Texts:
-${rawList.map((t, idx) => `[SMS #${idx + 1}]: ${t}`).join("\n")}
+Masked SMS Texts:
+${maskedTexts.map((t, idx) => `[SMS #${idx + 1}]: ${t}`).join("\n")}
 `;
 
-        const { object } = await generateObject({
-          model: geminiModel,
-          schema: smsSchema,
-          prompt,
-        });
+        const { object } = await withTimeout(
+          generateObject({
+            model: geminiModel,
+            schema: smsSchema,
+            prompt,
+          }),
+          PARSE_SMS_TIMEOUT_MS,
+          "SMS parser AI timed out — switched to deterministic rule-based parser."
+        );
 
-        const results: SmsParseResult[] = object.transactions.map((t, idx) => ({
+        const validatedOutput = smsSchema.safeParse(object);
+        if (!validatedOutput.success || validatedOutput.data.transactions.length === 0) {
+          throw new Error("AI output failed schema check or returned empty records.");
+        }
+
+        const parsedResults: SmsParseResult[] = validatedOutput.data.transactions.map((t, idx) => ({
           ...t,
           rawText: rawList[idx] || rawList[0],
+          maskedRawText: maskedTexts[idx] || maskedTexts[0],
         }));
+
+        const verifiedResults = attachVerification(
+          parsedResults,
+          rawList,
+          maskedTexts,
+          existingLedger
+        );
 
         return NextResponse.json({
           success: true,
-          source: "gemini-2.5-flash",
-          results,
+          source: "gemini-ai",
+          model: geminiModelName,
+          usedRuleFallback: false,
+          fallbackReason: null,
+          maskedFieldsSummary,
+          maskedTexts,
+          results: verifiedResults,
         });
       } catch (geminiError) {
-        console.warn("Gemini parsing failed; falling back to heuristic parser:", geminiError);
+        fallbackReason =
+          geminiError instanceof Error && geminiError.message
+            ? `AI unavailable (${geminiError.message}) — deterministic rule-based parser used.`
+            : "AI parsing failed — deterministic rule-based parser used.";
+        console.warn("Gemini SMS parsing failed; falling back to heuristic parser:", geminiError);
       }
     }
 
-    const results: SmsParseResult[] = rawList.map((text) => parseSmsHeuristically(text));
+    const fallbackRawResults: SmsParseResult[] = rawList.map((text) => parseSmsHeuristically(text));
+    const verifiedResults = attachVerification(
+      fallbackRawResults,
+      rawList,
+      maskedTexts,
+      existingLedger
+    );
 
     return NextResponse.json({
       success: true,
-      source: demoMode ? "demo-precomputed" : "heuristic-local-engine",
-      results,
+      source: demoMode ? "demo-precomputed" : "rule-based-fallback",
+      model: null,
+      usedRuleFallback: true,
+      fallbackReason: fallbackReason || "Deterministic rule-based parser used.",
+      maskedFieldsSummary,
+      maskedTexts,
+      results: verifiedResults,
     });
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error("SMS Parsing Error:", error);
+    const message = error instanceof Error ? error.message : "Unknown error";
     return NextResponse.json(
-      { error: "Failed to parse SMS", details: error?.message || "Unknown error" },
+      { error: "Failed to parse SMS", details: message },
       { status: 500 }
     );
   }
